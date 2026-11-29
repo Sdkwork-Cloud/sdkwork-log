@@ -357,8 +357,8 @@ mod tests {
     use axum::routing::post;
     use axum::Router;
     use sdkwork_log_core::{
-        RequestLogListQuery, RequestLogPage, RequestLogRecord, RequestLogRow, RequestLogStore,
-        RequestLogStoreError,
+        RequestLogListQuery, RequestLogPage, RequestLogRecord, RequestLogRow,
+        RequestLogStatusSummary, RequestLogStore, RequestLogStoreError,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -395,6 +395,13 @@ mod tests {
             _id: &str,
         ) -> Result<Option<RequestLogRow>, RequestLogStoreError> {
             Ok(None)
+        }
+
+        async fn status_summary(
+            &self,
+            _query: RequestLogListQuery,
+        ) -> Result<RequestLogStatusSummary, RequestLogStoreError> {
+            Ok(RequestLogStatusSummary::default())
         }
     }
 

@@ -12,7 +12,7 @@
   "generatedFiles": [
     {
       "path": "bin/publish-core.mjs",
-      "sha256": "a47e95119bf3eafcbcb2102f7024c147f967924e4e3f343d1a29effb4b6765df"
+      "sha256": "6c2553df857f332f1a19e552f24b3320632d898eea5bd7a75fa5dc13a84b141b"
     },
     {
       "path": "bin/publish.ps1",
@@ -60,7 +60,7 @@
     },
     {
       "path": "src/api/log.ts",
-      "sha256": "ca0da5e041f0b2c48a92a764707bf4bd369dfdbf346edc1ec7b6ad3c2a1290d2"
+      "sha256": "3f71812636e9439f5be7ed8f57516bfad1313fb825e1ca1e7be0eabd37f8d3e8"
     },
     {
       "path": "src/api/paths.ts",
@@ -96,7 +96,7 @@
     },
     {
       "path": "src/types/index.ts",
-      "sha256": "5528d89f41786f5f9c37e88590166e503f4e109a4b9e5f2c61d353847d1bb923"
+      "sha256": "ed5d7b6a1326337c39f68d578bfebc53fc525788b77ae68c8122be79529cb363"
     },
     {
       "path": "src/types/page-info.ts",
@@ -105,6 +105,18 @@
     {
       "path": "src/types/problem-detail.ts",
       "sha256": "6b56f2c9cd804ff9a567392f85f9a1ed19d41638f1f17f7c9e5c1e0f69487805"
+    },
+    {
+      "path": "src/types/request-log-status-class-count.ts",
+      "sha256": "74b50ce562489d3d2e88b85b6a71629310d7dd94a64d851299ae618505e1ce44"
+    },
+    {
+      "path": "src/types/request-log-status-summary-response.ts",
+      "sha256": "614b9983d1bafc5daa36208c2ebc602739c0c68140640d5d8d76b73698c43eea"
+    },
+    {
+      "path": "src/types/request-log-status-summary.ts",
+      "sha256": "b30e32c22afe02b8327f1783da3d0078a11d3298c77d839adf948f88ea3bc3c1"
     },
     {
       "path": "src/types/sdk-work-api-response.ts",

@@ -41,6 +41,24 @@ fn manifest_declares_request_log_detail_route() {
     assert_eq!(paths::request_log_detail::PATH, detail.path);
 }
 
+#[test]
+fn manifest_declares_request_log_status_summary_route() {
+    let summary = ROUTES
+        .iter()
+        .find(|route| route.operation_id == "requestLogs.statusSummary.retrieve")
+        .expect("status summary route");
+    assert_eq!(HttpMethod::Get, summary.method);
+    assert_eq!(
+        paths::request_log_status_summary::PATH,
+        summary.path
+    );
+    assert_eq!(
+        Some("log.tenant.read"),
+        summary.required_permission,
+        "status summary shares the list/retrieve permission"
+    );
+}
+
 fn authority_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apis/backend-api/log")
 }

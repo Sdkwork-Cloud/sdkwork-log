@@ -24,5 +24,18 @@
     "path": "/backend/v3/api/log/request_logs/{id}",
     "requestContext": "WebRequestContext",
     "requiredPermission": "log.tenant.read"
+  },
+  {
+    "alternatePermissions": [
+      "log.platform.read"
+    ],
+    "apiSurface": "backend-api",
+    "auth": "dual-token",
+    "forbidCredentialHeaders": false,
+    "method": "get",
+    "operationId": "requestLogs.statusSummary.retrieve",
+    "path": "/backend/v3/api/log/request_logs/status_summary",
+    "requestContext": "WebRequestContext",
+    "requiredPermission": "log.tenant.read"
   }
 ]

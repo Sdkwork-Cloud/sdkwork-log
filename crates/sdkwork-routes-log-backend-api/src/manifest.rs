@@ -21,4 +21,12 @@ pub const ROUTES: &[HttpRoute] = &[
     )
     .with_required_permission(PERM_LOG_TENANT_READ)
     .with_alternate_permissions(&[PERM_LOG_PLATFORM_READ]),
+    HttpRoute::dual_token(
+        HttpMethod::Get,
+        paths::request_log_status_summary::PATH,
+        "log",
+        "requestLogs.statusSummary.retrieve",
+    )
+    .with_required_permission(PERM_LOG_TENANT_READ)
+    .with_alternate_permissions(&[PERM_LOG_PLATFORM_READ]),
 ];

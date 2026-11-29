@@ -1,6 +1,6 @@
 //! DTOs for the log backend-api (`API_SPEC.md` §13: int64-as-string on the wire).
 
-use sdkwork_log_core::RequestLogRow;
+use sdkwork_log_core::{RequestLogRow, RequestLogStatusSummary};
 use serde::{Deserialize, Serialize};
 
 /// Offset list query for request logs.
@@ -23,6 +23,9 @@ pub struct AdminLogListQuery {
     pub service: Option<String>,
     /// HTTP status code filter (`100..=599`).
     pub status: Option<i32>,
+    /// HTTP status class filter (`2xx`, `3xx`, `4xx`, `5xx`); an exact inclusive
+    /// code range. Rejected with a validation problem when unsupported.
+    pub status_class: Option<String>,
     /// Inclusive lower bound on `duration_ms` (milliseconds).
     pub duration_min: Option<i64>,
     /// Inclusive upper bound on `duration_ms` (milliseconds).
@@ -134,6 +137,58 @@ pub struct LogRequestDetailEnvelope {
     pub item: LogRequestDetailItem,
 }
 
+/// One HTTP status class count served by `requestLogs.statusSummary.retrieve`.
+#[derive(Debug, Clone, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LogStatusClassCount {
+    /// Canonical class name (`2xx`, `3xx`, `4xx`, `5xx`).
+    pub status_class: String,
+    /// Number of matching rows in this class (`int64`-as-string on the wire).
+    #[serde(with = "sdkwork_utils_rust::serde_int64")]
+    pub count: i64,
+}
+
+/// Server-side status-class aggregate for `requestLogs.statusSummary.retrieve`.
+///
+/// Every field is produced by one SQL aggregate over the persisted rows matching
+/// the request filters; no value is derived from a page sample. All four classes
+/// are always present in ascending order, `unclassified` carries the rows whose
+/// status code is absent or outside `200..=599`, and
+/// `total = sum(count) + unclassified`.
+#[derive(Debug, Clone, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LogStatusSummaryItem {
+    #[serde(with = "sdkwork_utils_rust::serde_int64")]
+    pub total: i64,
+    pub status_classes: Vec<LogStatusClassCount>,
+    #[serde(with = "sdkwork_utils_rust::serde_int64")]
+    pub unclassified: i64,
+}
+
+impl LogStatusSummaryItem {
+    pub fn from_summary(summary: RequestLogStatusSummary) -> Self {
+        Self {
+            total: summary.total,
+            status_classes: summary
+                .ordered_counts()
+                .into_iter()
+                .map(|(status_class, count)| LogStatusClassCount {
+                    status_class: status_class.as_str().to_owned(),
+                    count,
+                })
+                .collect(),
+            unclassified: summary.unclassified,
+        }
+    }
+}
+
+/// Resource envelope for the status summary endpoint
+/// (`SdkWorkResourceResponse`).
+#[derive(Debug, Clone, Serialize)]
+pub struct LogStatusSummaryEnvelope {
+    pub item: LogStatusSummaryItem,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,5 +235,35 @@ mod tests {
         assert_eq!("prod", json["environment"].as_str().unwrap());
         assert_eq!("dual-token", json["authMode"].as_str().unwrap());
         assert_eq!("page=1", json["queryParams"].as_str().unwrap());
+    }
+
+    #[test]
+    fn status_summary_serializes_int64_counts_as_strings() {
+        let item = LogStatusSummaryItem::from_summary(RequestLogStatusSummary {
+            total: 11,
+            success: 6,
+            redirection: 1,
+            client_error: 2,
+            server_error: 1,
+            unclassified: 1,
+        });
+        let json = serde_json::to_value(&item).expect("json");
+        assert_eq!("11", json["total"].as_str().unwrap());
+        assert_eq!("1", json["unclassified"].as_str().unwrap());
+        let classes = json["statusClasses"].as_array().expect("classes");
+        assert_eq!(
+            vec!["2xx", "3xx", "4xx", "5xx"],
+            classes
+                .iter()
+                .map(|value| value["statusClass"].as_str().expect("class"))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            vec!["6", "1", "2", "1"],
+            classes
+                .iter()
+                .map(|value| value["count"].as_str().expect("count"))
+                .collect::<Vec<_>>()
+        );
     }
 }

@@ -42,57 +42,209 @@ fn authority_openapi_document() -> Value {
                 .collect::<Vec<_>>()),
         );
     }
-    // Inject the log-specific list filters (the framework generator emits only
-    // the generic list parameters). Schemas follow `API_SPEC.md` §13:
+    // Inject the log-specific filters (the framework generator emits only the
+    // generic list parameters). Schemas follow `API_SPEC.md` §13:
     // int64-as-string for epoch-second range filters.
-    if let Some(paths) = doc["paths"].as_object_mut() {
-        if let Some(operation) = paths[paths::request_logs::PATH]
-            .get_mut("get")
-            .and_then(Value::as_object_mut)
-        {
-            let parameters = operation.entry("parameters").or_insert_with(|| json!([]));
-            if let Some(parameters) = parameters.as_array_mut() {
-                let filters = [
-                    ("trace_id", json!({ "type": "string" })),
-                    ("request_id", json!({ "type": "string" })),
-                    (
-                        "path",
-                        json!({
-                            "type": "string",
-                            "description": "Literal path prefix filter: matches the exact path and every nested path under it."
-                        }),
-                    ),
-                    (
-                        "api_surface",
-                        json!({
-                            "type": "string",
-                            "enum": ["open-api", "app-api", "backend-api", "internal-api", "gateway-api", "unknown"]
-                        }),
-                    ),
-                    ("method", json!({ "type": "string" })),
-                    ("operation_id", json!({ "type": "string" })),
-                    ("service", json!({ "type": "string" })),
-                    (
-                        "status",
-                        json!({ "type": "integer", "minimum": 100, "maximum": 599 }),
-                    ),
-                    ("duration_min", json!({ "type": "string", "pattern": "^[0-9]+$" })),
-                    ("duration_max", json!({ "type": "string", "pattern": "^[0-9]+$" })),
-                    ("created_from", json!({ "type": "string", "pattern": "^[0-9]+$" })),
-                    ("created_to", json!({ "type": "string", "pattern": "^[0-9]+$" })),
-                ];
-                for (name, schema) in filters {
-                    parameters.push(json!({
-                        "in": "query",
-                        "name": name,
-                        "required": false,
-                        "schema": schema,
-                    }));
-                }
+    inject_query_parameters(&mut doc, paths::request_logs::PATH, &request_log_filters());
+    inject_query_parameters(
+        &mut doc,
+        paths::request_log_status_summary::PATH,
+        &request_log_status_summary_filters(),
+    );
+    inject_status_summary_operation(&mut doc);
+    doc
+}
+
+/// List filters appended to the generated generic list parameters.
+fn request_log_filters() -> Vec<(&'static str, Value)> {
+    vec![
+        ("trace_id", json!({ "type": "string" })),
+        ("request_id", json!({ "type": "string" })),
+        (
+            "path",
+            json!({
+                "type": "string",
+                "description": "Literal path prefix filter: matches the exact path and every nested path under it."
+            }),
+        ),
+        (
+            "api_surface",
+            json!({
+                "type": "string",
+                "enum": ["open-api", "app-api", "backend-api", "internal-api", "gateway-api", "unknown"]
+            }),
+        ),
+        ("method", json!({ "type": "string" })),
+        ("operation_id", json!({ "type": "string" })),
+        ("service", json!({ "type": "string" })),
+        (
+            "status",
+            json!({ "type": "integer", "minimum": 100, "maximum": 599 }),
+        ),
+        (
+            "status_class",
+            json!({
+                "type": "string",
+                "enum": ["2xx", "3xx", "4xx", "5xx"],
+                "description": "HTTP status class filter: an exact inclusive status-code range (200..=299, 300..=399, 400..=499, 500..=599)."
+            }),
+        ),
+        ("duration_min", json!({ "type": "string", "pattern": "^[0-9]+$" })),
+        ("duration_max", json!({ "type": "string", "pattern": "^[0-9]+$" })),
+        ("created_from", json!({ "type": "string", "pattern": "^[0-9]+$" })),
+        ("created_to", json!({ "type": "string", "pattern": "^[0-9]+$" })),
+    ]
+}
+
+/// The status-summary operation accepts the same filters as the list (without
+/// pagination) plus the tenant/environment selectors the generic generator only
+/// emits for list operations.
+fn request_log_status_summary_filters() -> Vec<(&'static str, Value)> {
+    let mut filters = vec![
+        ("environment", json!({ "type": "string" })),
+        ("tenant_id", json!({ "type": "string" })),
+    ];
+    filters.extend(request_log_filters());
+    filters
+}
+
+fn inject_query_parameters(doc: &mut Value, path: &str, filters: &[(&'static str, Value)]) {
+    if let Some(operation) = doc["paths"][path]
+        .get_mut("get")
+        .and_then(Value::as_object_mut)
+    {
+        let parameters = operation.entry("parameters").or_insert_with(|| json!([]));
+        if let Some(parameters) = parameters.as_array_mut() {
+            for (name, schema) in filters {
+                parameters.push(json!({
+                    "in": "query",
+                    "name": name,
+                    "required": false,
+                    "schema": schema,
+                }));
             }
         }
     }
-    doc
+}
+
+/// Types the status-summary resource on the materialized authority
+/// (`SdkWorkApiResponse` → `SdkWorkResourceData.item`) and documents the
+/// aggregate payload with int64-string counts per `API_SPEC.md` §13.6.
+fn inject_status_summary_operation(doc: &mut Value) {
+    let schemas = doc["components"]["schemas"]
+        .as_object_mut()
+        .expect("components.schemas object");
+    schemas.insert(
+        "RequestLogStatusClassCount".to_owned(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["statusClass", "count"],
+            "properties": {
+                "statusClass": {
+                    "type": "string",
+                    "enum": ["2xx", "3xx", "4xx", "5xx"]
+                },
+                "count": {
+                    "type": "string",
+                    "format": "int64",
+                    "pattern": "^[0-9]+$",
+                    "x-sdkwork-int64-string": true
+                }
+            }
+        }),
+    );
+    schemas.insert(
+        "RequestLogStatusSummary".to_owned(),
+        json!({
+            "description": "Server-side request-log aggregate for the active filters. All four status classes are always present in ascending order; `unclassified` counts rows whose status code is absent or outside 200..=599; `total = sum(statusClasses.count) + unclassified`.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["total", "statusClasses", "unclassified"],
+            "properties": {
+                "total": {
+                    "type": "string",
+                    "format": "int64",
+                    "pattern": "^[0-9]+$",
+                    "x-sdkwork-int64-string": true
+                },
+                "statusClasses": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/RequestLogStatusClassCount" }
+                },
+                "unclassified": {
+                    "type": "string",
+                    "format": "int64",
+                    "pattern": "^[0-9]+$",
+                    "x-sdkwork-int64-string": true
+                }
+            }
+        }),
+    );
+    schemas.insert(
+        "RequestLogStatusSummaryResponse".to_owned(),
+        json!({
+            "description": "Status-class aggregate response following the `SdkWorkApiResponse` envelope.",
+            "allOf": [
+                { "$ref": "#/components/schemas/SdkWorkApiResponse" },
+                {
+                    "type": "object",
+                    "required": ["data"],
+                    "properties": {
+                        "data": {
+                            "allOf": [
+                                { "$ref": "#/components/schemas/SdkWorkResourceData" },
+                                {
+                                    "type": "object",
+                                    "required": ["item"],
+                                    "properties": {
+                                        "item": { "$ref": "#/components/schemas/RequestLogStatusSummary" }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            ]
+        }),
+    );
+
+    if let Some(operation) = doc["paths"][paths::request_log_status_summary::PATH]
+        .get_mut("get")
+        .and_then(Value::as_object_mut)
+    {
+        operation.insert(
+            "description".to_owned(),
+            json!("Server-side HTTP status-class aggregate over the same filters as `requestLogs.list`. The aggregate covers the whole filtered set, not a page sample, and every count is computed from the persisted request-log rows."),
+        );
+        if let Some(responses) = operation
+            .get_mut("responses")
+            .and_then(Value::as_object_mut)
+        {
+            responses.insert(
+                "200".to_owned(),
+                json!({
+                    "description": "Success",
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/RequestLogStatusSummaryResponse" }
+                        }
+                    }
+                }),
+            );
+            responses.insert(
+                "400".to_owned(),
+                json!({
+                    "description": "Bad Request",
+                    "content": {
+                        "application/problem+json": {
+                            "schema": { "$ref": "#/components/schemas/ProblemDetail" }
+                        }
+                    }
+                }),
+            );
+        }
+    }
 }
 
 #[test]
@@ -133,6 +285,49 @@ fn committed_openapi_authority_matches_runtime_contract() {
         expected, committed,
         "apis/backend-api/log/openapi.json is stale; run \
          cargo test -p sdkwork-routes-log-backend-api materialize_openapi_authority_file -- --ignored"
+    );
+}
+
+#[test]
+fn committed_openapi_publishes_status_class_filter_and_status_summary() {
+    let committed = read_json(authority_dir().join("openapi.json"));
+
+    let list = &committed["paths"][paths::request_logs::PATH]["get"];
+    let parameters = list["parameters"].as_array().expect("list parameters");
+    let status_class = parameters
+        .iter()
+        .find(|parameter| parameter["name"] == "status_class")
+        .expect("status_class list parameter");
+    assert_eq!(
+        "string",
+        status_class["schema"]["type"].as_str().expect("type")
+    );
+    assert_eq!(
+        json!(["2xx", "3xx", "4xx", "5xx"]),
+        status_class["schema"]["enum"]
+    );
+
+    let summary = &committed["paths"][paths::request_log_status_summary::PATH]["get"];
+    assert_eq!(
+        "requestLogs.statusSummary.retrieve",
+        summary["operationId"].as_str().expect("operationId")
+    );
+    assert_eq!(
+        "#/components/schemas/RequestLogStatusSummaryResponse",
+        summary["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+            .as_str()
+            .expect("typed summary response")
+    );
+    let schema = &committed["components"]["schemas"];
+    assert_eq!(
+        true,
+        schema["RequestLogStatusSummary"]["properties"]["total"]["x-sdkwork-int64-string"],
+        "summary counts must stay int64-as-string"
+    );
+    assert_eq!(
+        true,
+        schema["RequestLogStatusClassCount"]["properties"]["count"]["x-sdkwork-int64-string"],
+        "status class counts must stay int64-as-string"
     );
 }
 

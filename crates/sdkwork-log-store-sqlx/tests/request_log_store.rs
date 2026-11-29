@@ -1,7 +1,7 @@
 //! Integration tests for the SQLx request log store (SQLite in-memory).
 
 use sdkwork_log_core::{
-    LogApiSurface, RequestLogListQuery, RequestLogRecord, RequestLogStore,
+    HttpStatusClass, LogApiSurface, RequestLogListQuery, RequestLogRecord, RequestLogStore,
 };
 use sdkwork_log_store_sqlx::SqlxRequestLogStore;
 use sqlx::sqlite::SqlitePoolOptions;
@@ -116,6 +116,124 @@ async fn list_filters_by_trace_id_and_status() {
         .await
         .expect("list");
     assert_eq!(2, by_status.total);
+}
+
+#[tokio::test]
+async fn list_filters_by_status_class() {
+    let store = SqlxRequestLogStore::new_sqlite(test_pool().await);
+    for (trace, status) in [
+        ("trace-200", 200),
+        ("trace-204", 204),
+        ("trace-302", 302),
+        ("trace-404", 404),
+        ("trace-500", 500),
+        ("trace-503", 503),
+    ] {
+        store
+            .save(record(trace, trace, status))
+            .await
+            .expect("save");
+    }
+
+    for (status_class, expected) in [
+        (HttpStatusClass::Success, 2),
+        (HttpStatusClass::Redirection, 1),
+        (HttpStatusClass::ClientError, 1),
+        (HttpStatusClass::ServerError, 2),
+    ] {
+        let page = store
+            .list(RequestLogListQuery::default().with_status_class(status_class))
+            .await
+            .expect("list");
+        assert_eq!(expected, page.total, "{status_class} total");
+        assert_eq!(
+            expected as usize,
+            page.items.len(),
+            "{status_class} page rows"
+        );
+        for row in &page.items {
+            let status = row.record.status_code.expect("status code");
+            assert!(status_class.contains(status), "{status} is not {status_class}");
+        }
+    }
+
+    let all = store.list(RequestLogListQuery::default()).await.expect("list");
+    assert_eq!(6, all.total);
+}
+
+#[tokio::test]
+async fn status_summary_aggregates_the_whole_filtered_set() {
+    let store = SqlxRequestLogStore::new_sqlite(test_pool().await);
+    for (trace, status) in [
+        ("trace-200", 200),
+        ("trace-201", 201),
+        ("trace-302", 302),
+        ("trace-404", 404),
+        ("trace-500", 500),
+    ] {
+        store
+            .save(record(trace, trace, status))
+            .await
+            .expect("save");
+    }
+    // A row without a status code and a 1xx row are honest "unclassified"
+    // members: they count toward the total but not toward any class.
+    let mut missing_status = record("trace-none", "trace-none", 200);
+    missing_status.status_code = None;
+    store.save(missing_status).await.expect("save unclassified");
+    store
+        .save(record("trace-101", "trace-101", 101))
+        .await
+        .expect("save 1xx");
+
+    let summary = store
+        .status_summary(RequestLogListQuery::default())
+        .await
+        .expect("summary");
+    assert_eq!(7, summary.total);
+    assert_eq!(2, summary.success);
+    assert_eq!(1, summary.redirection);
+    assert_eq!(1, summary.client_error);
+    assert_eq!(1, summary.server_error);
+    assert_eq!(2, summary.unclassified);
+    assert!(summary.is_consistent());
+
+    // Pagination fields never narrow the aggregate.
+    let paginated = store
+        .status_summary(RequestLogListQuery::new(3, 1))
+        .await
+        .expect("summary");
+    assert_eq!(summary, paginated);
+
+    // The same filters as the list narrow the aggregate too.
+    let scoped = store
+        .status_summary(RequestLogListQuery::default().with_status_class(HttpStatusClass::ServerError))
+        .await
+        .expect("summary");
+    assert_eq!(1, scoped.total);
+    assert_eq!(1, scoped.server_error);
+    assert!(scoped.is_consistent());
+
+    let by_request = store
+        .status_summary(RequestLogListQuery::default().with_request_id("trace-404"))
+        .await
+        .expect("summary");
+    assert_eq!(1, by_request.total);
+    assert_eq!(1, by_request.client_error);
+    assert!(by_request.is_consistent());
+}
+
+#[tokio::test]
+async fn status_summary_is_zero_when_nothing_matches() {
+    let store = SqlxRequestLogStore::new_sqlite(test_pool().await);
+    let summary = store
+        .status_summary(RequestLogListQuery::default())
+        .await
+        .expect("summary");
+    assert_eq!(
+        sdkwork_log_core::RequestLogStatusSummary::default(),
+        summary
+    );
 }
 
 #[tokio::test]

@@ -116,6 +116,95 @@
         ],
         "type": "object"
       },
+      "RequestLogStatusClassCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "int64",
+            "pattern": "^[0-9]+$",
+            "type": "string",
+            "x-sdkwork-int64-string": true
+          },
+          "statusClass": {
+            "enum": [
+              "2xx",
+              "3xx",
+              "4xx",
+              "5xx"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "statusClass",
+          "count"
+        ],
+        "type": "object"
+      },
+      "RequestLogStatusSummary": {
+        "additionalProperties": false,
+        "description": "Server-side request-log aggregate for the active filters. All four status classes are always present in ascending order; `unclassified` counts rows whose status code is absent or outside 200..=599; `total = sum(statusClasses.count) + unclassified`.",
+        "properties": {
+          "statusClasses": {
+            "items": {
+              "$ref": "#/components/schemas/RequestLogStatusClassCount"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "pattern": "^[0-9]+$",
+            "type": "string",
+            "x-sdkwork-int64-string": true
+          },
+          "unclassified": {
+            "format": "int64",
+            "pattern": "^[0-9]+$",
+            "type": "string",
+            "x-sdkwork-int64-string": true
+          }
+        },
+        "required": [
+          "total",
+          "statusClasses",
+          "unclassified"
+        ],
+        "type": "object"
+      },
+      "RequestLogStatusSummaryResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SdkWorkApiResponse"
+          },
+          {
+            "properties": {
+              "data": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SdkWorkResourceData"
+                  },
+                  {
+                    "properties": {
+                      "item": {
+                        "$ref": "#/components/schemas/RequestLogStatusSummary"
+                      }
+                    },
+                    "required": [
+                      "item"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "Status-class aggregate response following the `SdkWorkApiResponse` envelope."
+      },
       "SdkWorkApiResponse": {
         "additionalProperties": false,
         "properties": {
@@ -431,6 +520,21 @@
           },
           {
             "in": "query",
+            "name": "status_class",
+            "required": false,
+            "schema": {
+              "description": "HTTP status class filter: an exact inclusive status-code range (200..=299, 300..=399, 400..=499, 500..=599).",
+              "enum": [
+                "2xx",
+                "3xx",
+                "4xx",
+                "5xx"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
             "name": "duration_min",
             "required": false,
             "schema": {
@@ -545,6 +649,247 @@
           }
         ],
         "summary": "requestLogs.list",
+        "tags": [
+          "log"
+        ],
+        "x-sdkwork-alternate-permissions": [
+          "log.platform.read"
+        ],
+        "x-sdkwork-api-surface": "backend-api",
+        "x-sdkwork-auth-mode": "dual-token",
+        "x-sdkwork-permission": "log.tenant.read",
+        "x-sdkwork-request-context": "WebRequestContext",
+        "x-sdkwork-required-surface": "organizationMember",
+        "x-sdkwork-route-auth": "dual-token"
+      }
+    },
+    "/backend/v3/api/log/request_logs/status_summary": {
+      "get": {
+        "description": "Server-side HTTP status-class aggregate over the same filters as `requestLogs.list`. The aggregate covers the whole filtered set, not a page sample, and every count is computed from the persisted request-log rows.",
+        "operationId": "requestLogs.statusSummary.retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "environment",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "trace_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "request_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "description": "Literal path prefix filter: matches the exact path and every nested path under it.",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "api_surface",
+            "required": false,
+            "schema": {
+              "enum": [
+                "open-api",
+                "app-api",
+                "backend-api",
+                "internal-api",
+                "gateway-api",
+                "unknown"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "method",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "operation_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "service",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "maximum": 599,
+              "minimum": 100,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status_class",
+            "required": false,
+            "schema": {
+              "description": "HTTP status class filter: an exact inclusive status-code range (200..=299, 300..=399, 400..=499, 500..=599).",
+              "enum": [
+                "2xx",
+                "3xx",
+                "4xx",
+                "5xx"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "duration_min",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "duration_max",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "created_from",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "created_to",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestLogStatusSummaryResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AccessToken": [],
+            "AuthToken": []
+          }
+        ],
+        "summary": "requestLogs.statusSummary.retrieve",
         "tags": [
           "log"
         ],

@@ -1,9 +1,134 @@
-//! Offset-mode list query and page result (`PAGINATION_SPEC.md`).
+//! Offset-mode list query, page result, and status-class aggregate
+//! (`PAGINATION_SPEC.md`).
 
 use crate::record::{LogApiSurface, RequestLogRow};
+use std::fmt;
 
 pub const DEFAULT_LIST_PAGE_SIZE: i64 = 20;
 pub const MAX_LIST_PAGE_SIZE: i64 = 200;
+
+/// HTTP status class filter bucket (`2xx` / `3xx` / `4xx` / `5xx`).
+///
+/// A class is the contiguous inclusive code range `200..=299`, `300..=399`,
+/// `400..=499`, and `500..=599`; `1xx` and rows without a status code are not
+/// members of any published class. Store implementations push the range to SQL
+/// (`status_code BETWEEN lower AND upper`) so filtering never happens in memory.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum HttpStatusClass {
+    Success,
+    Redirection,
+    ClientError,
+    ServerError,
+}
+
+impl HttpStatusClass {
+    /// Every status class in ascending code order.
+    pub const ALL: [Self; 4] = [
+        Self::Success,
+        Self::Redirection,
+        Self::ClientError,
+        Self::ServerError,
+    ];
+
+    /// Canonical lowercase wire form (`2xx`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "2xx",
+            Self::Redirection => "3xx",
+            Self::ClientError => "4xx",
+            Self::ServerError => "5xx",
+        }
+    }
+
+    /// Parses a canonical wire form; anything else (including `1xx`) is rejected.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "2xx" => Some(Self::Success),
+            "3xx" => Some(Self::Redirection),
+            "4xx" => Some(Self::ClientError),
+            "5xx" => Some(Self::ServerError),
+            _ => None,
+        }
+    }
+
+    /// Inclusive lower bound of the class (`200`, `300`, `400`, `500`).
+    pub fn lower_bound(self) -> u16 {
+        match self {
+            Self::Success => 200,
+            Self::Redirection => 300,
+            Self::ClientError => 400,
+            Self::ServerError => 500,
+        }
+    }
+
+    /// Inclusive upper bound of the class (`299`, `399`, `499`, `599`).
+    pub fn upper_bound(self) -> u16 {
+        match self {
+            Self::Success => 299,
+            Self::Redirection => 399,
+            Self::ClientError => 499,
+            Self::ServerError => 599,
+        }
+    }
+
+    /// Whether `status_code` belongs to this class.
+    pub fn contains(self, status_code: u16) -> bool {
+        (self.lower_bound()..=self.upper_bound()).contains(&status_code)
+    }
+}
+
+impl fmt::Display for HttpStatusClass {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Server-side aggregate of the request-log rows matching a filter set, grouped
+/// by HTTP status class. Every count is produced by a SQL aggregate over the
+/// persisted `log_request` rows — nothing is derived from a page sample.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RequestLogStatusSummary {
+    /// All rows matching the filter set (`total = sum(classes) + unclassified`).
+    pub total: i64,
+    pub success: i64,
+    pub redirection: i64,
+    pub client_error: i64,
+    pub server_error: i64,
+    /// Rows matching the filter set whose status code is absent or outside
+    /// `200..=599` (for example `1xx` responses), so class counts never
+    /// silently drop rows from the total.
+    pub unclassified: i64,
+}
+
+impl RequestLogStatusSummary {
+    /// Count for one status class.
+    pub fn count(self, status_class: HttpStatusClass) -> i64 {
+        match status_class {
+            HttpStatusClass::Success => self.success,
+            HttpStatusClass::Redirection => self.redirection,
+            HttpStatusClass::ClientError => self.client_error,
+            HttpStatusClass::ServerError => self.server_error,
+        }
+    }
+
+    /// All counts in ascending class order.
+    pub fn ordered_counts(self) -> [(HttpStatusClass, i64); 4] {
+        [
+            (HttpStatusClass::Success, self.success),
+            (HttpStatusClass::Redirection, self.redirection),
+            (HttpStatusClass::ClientError, self.client_error),
+            (HttpStatusClass::ServerError, self.server_error),
+        ]
+    }
+
+    /// True when the class counts plus the unclassified remainder add up to
+    /// `total`; a store that violates this would publish an inconsistent
+    /// aggregate.
+    pub fn is_consistent(self) -> bool {
+        self.success + self.redirection + self.client_error + self.server_error + self.unclassified
+            == self.total
+    }
+}
 
 /// Offset-mode request log list query. Filtering, sorting, and page selection are
 /// pushed to SQL (`LIMIT`/`OFFSET`) by store implementations — never collected and
@@ -21,7 +146,11 @@ pub struct RequestLogListQuery {
     pub method: Option<String>,
     pub operation_id: Option<String>,
     pub service: Option<String>,
+    /// Exact HTTP status code filter (`100..=599`).
     pub status_code: Option<u16>,
+    /// HTTP status class bucket filter (`2xx`..`5xx`), pushed to SQL as an
+    /// inclusive code range.
+    pub status_class: Option<HttpStatusClass>,
     /// Inclusive lower bound on `duration_ms` (milliseconds).
     pub duration_min: Option<i64>,
     /// Inclusive upper bound on `duration_ms` (milliseconds).
@@ -54,6 +183,7 @@ impl RequestLogListQuery {
             operation_id: None,
             service: None,
             status_code: None,
+            status_class: None,
             duration_min: None,
             duration_max: None,
             created_from: None,
@@ -105,6 +235,11 @@ impl RequestLogListQuery {
 
     pub fn with_status_code(mut self, status_code: u16) -> Self {
         self.status_code = Some(status_code);
+        self
+    }
+
+    pub fn with_status_class(mut self, status_class: HttpStatusClass) -> Self {
+        self.status_class = Some(status_class);
         self
     }
 
@@ -161,5 +296,57 @@ mod tests {
     fn offset_is_zero_based() {
         assert_eq!(0, RequestLogListQuery::new(1, 20).offset());
         assert_eq!(40, RequestLogListQuery::new(3, 20).offset());
+    }
+
+    #[test]
+    fn status_class_round_trips_canonical_strings_and_bounds() {
+        for status_class in HttpStatusClass::ALL {
+            assert_eq!(
+                Some(status_class),
+                HttpStatusClass::parse(status_class.as_str())
+            );
+            assert!(status_class.contains(status_class.lower_bound()));
+            assert!(status_class.contains(status_class.upper_bound()));
+            assert!(!status_class.contains(status_class.lower_bound() - 1));
+            assert!(!status_class.contains(status_class.upper_bound() + 1));
+        }
+        assert_eq!(None, HttpStatusClass::parse("1xx"));
+        assert_eq!(None, HttpStatusClass::parse("200"));
+        assert_eq!("4xx", HttpStatusClass::ClientError.to_string());
+    }
+
+    #[test]
+    fn status_summary_reports_ordered_counts_and_consistency() {
+        let summary = RequestLogStatusSummary {
+            total: 11,
+            success: 6,
+            redirection: 1,
+            client_error: 2,
+            server_error: 1,
+            unclassified: 1,
+        };
+        assert!(summary.is_consistent());
+        assert_eq!(2, summary.count(HttpStatusClass::ClientError));
+        assert_eq!(
+            [
+                (HttpStatusClass::Success, 6),
+                (HttpStatusClass::Redirection, 1),
+                (HttpStatusClass::ClientError, 2),
+                (HttpStatusClass::ServerError, 1),
+            ],
+            summary.ordered_counts()
+        );
+        let inconsistent = RequestLogStatusSummary {
+            unclassified: 0,
+            ..summary
+        };
+        assert!(!inconsistent.is_consistent());
+    }
+
+    #[test]
+    fn query_builder_sets_status_class_filter() {
+        let query = RequestLogListQuery::default().with_status_class(HttpStatusClass::ServerError);
+        assert_eq!(Some(HttpStatusClass::ServerError), query.status_class);
+        assert_eq!(None, RequestLogListQuery::default().status_class);
     }
 }

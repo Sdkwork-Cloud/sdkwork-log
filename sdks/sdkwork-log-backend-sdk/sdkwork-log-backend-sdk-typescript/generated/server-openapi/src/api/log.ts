@@ -1,8 +1,57 @@
 import { backendApiPath } from './paths';
 import type { ApiRequestOptions, HttpClient } from '../http/client';
 
-import type { SdkWorkPageData } from '../types';
+import type { RequestLogStatusSummary, SdkWorkPageData } from '../types';
 
+
+export interface LogRequestLogsStatusSummaryRetrieveParams {
+  environment?: string;
+  tenantId?: string;
+  traceId?: string;
+  requestId?: string;
+  path?: string;
+  apiSurface?: 'open-api' | 'app-api' | 'backend-api' | 'internal-api' | 'gateway-api' | 'unknown';
+  method?: string;
+  operationId?: string;
+  service?: string;
+  status?: number;
+  statusClass?: '2xx' | '3xx' | '4xx' | '5xx';
+  durationMin?: string;
+  durationMax?: string;
+  createdFrom?: string;
+  createdTo?: string;
+}
+
+export class LogRequestLogsStatusSummaryApi {
+  private client: HttpClient;
+
+  constructor(client: HttpClient) {
+    this.client = client;
+  }
+
+
+/** requestLogs.statusSummary.retrieve */
+  async retrieve(params?: LogRequestLogsStatusSummaryRetrieveParams, requestOptions?: ApiRequestOptions): Promise<RequestLogStatusSummary> {
+    const query = buildQueryString([
+      { name: 'environment', value: params?.environment, style: 'form', explode: true, allowReserved: false },
+      { name: 'tenant_id', value: params?.tenantId, style: 'form', explode: true, allowReserved: false },
+      { name: 'trace_id', value: params?.traceId, style: 'form', explode: true, allowReserved: false },
+      { name: 'request_id', value: params?.requestId, style: 'form', explode: true, allowReserved: false },
+      { name: 'path', value: params?.path, style: 'form', explode: true, allowReserved: false },
+      { name: 'api_surface', value: params?.apiSurface, style: 'form', explode: true, allowReserved: false },
+      { name: 'method', value: params?.method, style: 'form', explode: true, allowReserved: false },
+      { name: 'operation_id', value: params?.operationId, style: 'form', explode: true, allowReserved: false },
+      { name: 'service', value: params?.service, style: 'form', explode: true, allowReserved: false },
+      { name: 'status', value: params?.status, style: 'form', explode: true, allowReserved: false },
+      { name: 'status_class', value: params?.statusClass, style: 'form', explode: true, allowReserved: false },
+      { name: 'duration_min', value: params?.durationMin, style: 'form', explode: true, allowReserved: false },
+      { name: 'duration_max', value: params?.durationMax, style: 'form', explode: true, allowReserved: false },
+      { name: 'created_from', value: params?.createdFrom, style: 'form', explode: true, allowReserved: false },
+      { name: 'created_to', value: params?.createdTo, style: 'form', explode: true, allowReserved: false },
+    ]);
+    return this.client.request<RequestLogStatusSummary>(appendQueryString(backendApiPath(`/log/request_logs/status_summary`), query), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'GET' as any, sdkworkUnwrapKind: 'item' });
+  }
+}
 
 export interface LogRequestLogsListParams {
   environment?: string;
@@ -18,6 +67,7 @@ export interface LogRequestLogsListParams {
   operationId?: string;
   service?: string;
   status?: number;
+  statusClass?: '2xx' | '3xx' | '4xx' | '5xx';
   durationMin?: string;
   durationMax?: string;
   createdFrom?: string;
@@ -26,9 +76,11 @@ export interface LogRequestLogsListParams {
 
 export class LogRequestLogsApi {
   private client: HttpClient;
+  public readonly statusSummary: LogRequestLogsStatusSummaryApi;
 
   constructor(client: HttpClient) {
     this.client = client;
+    this.statusSummary = new LogRequestLogsStatusSummaryApi(client);
   }
 
 
@@ -48,6 +100,7 @@ export class LogRequestLogsApi {
       { name: 'operation_id', value: params?.operationId, style: 'form', explode: true, allowReserved: false },
       { name: 'service', value: params?.service, style: 'form', explode: true, allowReserved: false },
       { name: 'status', value: params?.status, style: 'form', explode: true, allowReserved: false },
+      { name: 'status_class', value: params?.statusClass, style: 'form', explode: true, allowReserved: false },
       { name: 'duration_min', value: params?.durationMin, style: 'form', explode: true, allowReserved: false },
       { name: 'duration_max', value: params?.durationMax, style: 'form', explode: true, allowReserved: false },
       { name: 'created_from', value: params?.createdFrom, style: 'form', explode: true, allowReserved: false },

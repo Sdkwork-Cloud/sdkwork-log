@@ -1,6 +1,6 @@
 //! Framework-agnostic request log store contract.
 
-use crate::query::{RequestLogListQuery, RequestLogPage};
+use crate::query::{RequestLogListQuery, RequestLogPage, RequestLogStatusSummary};
 use crate::record::{RequestLogRecord, RequestLogRow};
 use async_trait::async_trait;
 use std::fmt;
@@ -42,6 +42,15 @@ pub trait RequestLogStore: Send + Sync {
     /// Offset-mode list with optional filters; rows newest-first
     /// (`created_at` DESC, `id` DESC). Filtering and pagination happen in SQL.
     async fn list(&self, query: RequestLogListQuery) -> Result<RequestLogPage, RequestLogStoreError>;
+
+    /// Aggregates the rows matching `query`'s filters into HTTP status-class
+    /// counts with one server-side aggregate query. The `page` / `page_size`
+    /// fields are ignored: the summary always covers the complete filtered set,
+    /// never a page sample.
+    async fn status_summary(
+        &self,
+        query: RequestLogListQuery,
+    ) -> Result<RequestLogStatusSummary, RequestLogStoreError>;
 
     /// Fetches one persisted row by id, including the full redacted request and
     /// response bodies. Returns `Ok(None)` when the id does not exist.

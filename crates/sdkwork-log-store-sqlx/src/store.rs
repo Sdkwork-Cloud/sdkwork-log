@@ -6,7 +6,7 @@ use crate::now_epoch_secs;
 use async_trait::async_trait;
 use sdkwork_log_core::{
     new_request_log_id, LogApiSurface, LogRetention, RequestLogListQuery, RequestLogPage,
-    RequestLogRecord, RequestLogRow, RequestLogStore, RequestLogStoreError,
+    RequestLogRecord, RequestLogRow, RequestLogStatusSummary, RequestLogStore, RequestLogStoreError,
 };
 use std::sync::Arc;
 
@@ -163,6 +163,18 @@ impl RequestLogStore for SqlxRequestLogStore {
             LogStorePool::Sqlite(pool) => list_sqlite(pool, &query).await,
             #[cfg(feature = "postgres")]
             LogStorePool::Postgres(pool) => list_postgres(pool, &query).await,
+        }
+    }
+
+    async fn status_summary(
+        &self,
+        query: RequestLogListQuery,
+    ) -> Result<RequestLogStatusSummary, RequestLogStoreError> {
+        match &self.pool {
+            #[cfg(feature = "sqlite")]
+            LogStorePool::Sqlite(pool) => summarize_sqlite(pool, &query).await,
+            #[cfg(feature = "postgres")]
+            LogStorePool::Postgres(pool) => summarize_postgres(pool, &query).await,
         }
     }
 
@@ -349,6 +361,66 @@ async fn list_postgres(
     })
 }
 
+/// One-row status-class aggregate over `log_request` with the same filters the
+/// list query uses. `COUNT(CASE ...)` is portable across SQLite and PostgreSQL
+/// and returns `0` (never `NULL`) when no row matches a class.
+const STATUS_SUMMARY_COLUMNS: &str = "SELECT COUNT(*) AS total, \
+     COUNT(CASE WHEN status_code BETWEEN 200 AND 299 THEN 1 END) AS success, \
+     COUNT(CASE WHEN status_code BETWEEN 300 AND 399 THEN 1 END) AS redirection, \
+     COUNT(CASE WHEN status_code BETWEEN 400 AND 499 THEN 1 END) AS client_error, \
+     COUNT(CASE WHEN status_code BETWEEN 500 AND 599 THEN 1 END) AS server_error, \
+     COUNT(CASE WHEN status_code IS NULL OR status_code < 200 OR status_code > 599 THEN 1 END) \
+     AS unclassified \
+     FROM log_request WHERE 1=1";
+
+type StatusAggregateRow = (i64, i64, i64, i64, i64, i64);
+
+fn status_summary_from(row: StatusAggregateRow) -> RequestLogStatusSummary {
+    let (total, success, redirection, client_error, server_error, unclassified) = row;
+    RequestLogStatusSummary {
+        total,
+        success,
+        redirection,
+        client_error,
+        server_error,
+        unclassified,
+    }
+}
+
+#[cfg(feature = "sqlite")]
+async fn summarize_sqlite(
+    pool: &sqlx::SqlitePool,
+    query: &RequestLogListQuery,
+) -> Result<RequestLogStatusSummary, RequestLogStoreError> {
+    let mut aggregate = sqlx::QueryBuilder::<sqlx::Sqlite>::new(STATUS_SUMMARY_COLUMNS);
+    push_filters_sqlite(&mut aggregate, query);
+    let row: StatusAggregateRow = aggregate
+        .build_query_as()
+        .fetch_one(pool)
+        .await
+        .map_err(|error| {
+            RequestLogStoreError::dependency(format!("sqlite request log status summary: {error}"))
+        })?;
+    Ok(status_summary_from(row))
+}
+
+#[cfg(feature = "postgres")]
+async fn summarize_postgres(
+    pool: &sqlx::PgPool,
+    query: &RequestLogListQuery,
+) -> Result<RequestLogStatusSummary, RequestLogStoreError> {
+    let mut aggregate = sqlx::QueryBuilder::<sqlx::Postgres>::new(STATUS_SUMMARY_COLUMNS);
+    push_filters_postgres(&mut aggregate, query);
+    let row: StatusAggregateRow = aggregate
+        .build_query_as()
+        .fetch_one(pool)
+        .await
+        .map_err(|error| {
+            RequestLogStoreError::dependency(format!("postgres request log status summary: {error}"))
+        })?;
+    Ok(status_summary_from(row))
+}
+
 /// Builds a `LIKE` pattern for a literal path prefix.
 ///
 /// `%`, `_`, and the escape character `\` are escaped so the input is matched
@@ -401,6 +473,12 @@ fn push_filters_sqlite(
     if let Some(status) = query.status_code {
         qb.push(" AND status_code = ").push_bind(i32::from(status));
     }
+    if let Some(status_class) = query.status_class {
+        qb.push(" AND status_code BETWEEN ")
+            .push_bind(i32::from(status_class.lower_bound()))
+            .push(" AND ")
+            .push_bind(i32::from(status_class.upper_bound()));
+    }
     if let Some(min) = query.duration_min {
         qb.push(" AND duration_ms >= ").push_bind(min);
     }
@@ -448,6 +526,12 @@ fn push_filters_postgres(
     }
     if let Some(status) = query.status_code {
         qb.push(" AND status_code = ").push_bind(i32::from(status));
+    }
+    if let Some(status_class) = query.status_class {
+        qb.push(" AND status_code BETWEEN ")
+            .push_bind(i32::from(status_class.lower_bound()))
+            .push(" AND ")
+            .push_bind(i32::from(status_class.upper_bound()));
     }
     if let Some(min) = query.duration_min {
         qb.push(" AND duration_ms >= ").push_bind(min);
