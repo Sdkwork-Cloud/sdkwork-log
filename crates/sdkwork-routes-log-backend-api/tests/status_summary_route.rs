@@ -7,8 +7,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Extension;
 use sdkwork_log_core::{
-    HttpStatusClass, RequestLogListQuery, RequestLogPage, RequestLogRecord, RequestLogRow,
-    RequestLogStatusSummary, RequestLogStore, RequestLogStoreError,
+    HttpStatusClass, RequestLogDurationSummary, RequestLogListQuery, RequestLogPage,
+    RequestLogRecord, RequestLogRow, RequestLogStatusSummary, RequestLogStore,
+    RequestLogStoreError,
 };
 use sdkwork_routes_log_backend_api::build_router;
 use sdkwork_web_core::{
@@ -59,6 +60,12 @@ impl RequestLogStore for SummaryStore {
             client_error: 3,
             server_error: 1,
             unclassified: 0,
+            duration: RequestLogDurationSummary {
+                count: 8,
+                avg_duration_ms: Some(42),
+                max_duration_ms: Some(1200),
+                p95_duration_ms: Some(900),
+            },
         })
     }
 }
@@ -155,6 +162,12 @@ async fn status_summary_route_serves_store_aggregate_not_the_detail_route() {
         vec![("2xx", "4"), ("3xx", "1"), ("4xx", "3"), ("5xx", "1")],
         observed
     );
+
+    let duration = &item["duration"];
+    assert_eq!("8", duration["count"].as_str().expect("duration sample count"));
+    assert_eq!("42", duration["avgDurationMs"].as_str().expect("average duration"));
+    assert_eq!("1200", duration["maxDurationMs"].as_str().expect("maximum duration"));
+    assert_eq!("900", duration["p95DurationMs"].as_str().expect("p95 duration"));
 
     let received = store
         .received

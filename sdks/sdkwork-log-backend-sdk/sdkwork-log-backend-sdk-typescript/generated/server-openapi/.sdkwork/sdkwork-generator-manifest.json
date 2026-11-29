@@ -96,7 +96,7 @@
     },
     {
       "path": "src/types/index.ts",
-      "sha256": "ed5d7b6a1326337c39f68d578bfebc53fc525788b77ae68c8122be79529cb363"
+      "sha256": "b00805dd5aa8e86c05e6d3a7a1772caecd58f69778de4ec3f2183667111b435e"
     },
     {
       "path": "src/types/page-info.ts",
@@ -105,6 +105,10 @@
     {
       "path": "src/types/problem-detail.ts",
       "sha256": "6b56f2c9cd804ff9a567392f85f9a1ed19d41638f1f17f7c9e5c1e0f69487805"
+    },
+    {
+      "path": "src/types/request-log-duration-summary.ts",
+      "sha256": "ca75bf0a6c50ca4b6a84b9315da339a6e1e499fb61237063eaf87550bc618b35"
     },
     {
       "path": "src/types/request-log-status-class-count.ts",
@@ -116,7 +120,7 @@
     },
     {
       "path": "src/types/request-log-status-summary.ts",
-      "sha256": "b30e32c22afe02b8327f1783da3d0078a11d3298c77d839adf948f88ea3bc3c1"
+      "sha256": "51994f402a1056ada2879b2ca3d10ee2a7085341db344dc6b610068294e53aaa"
     },
     {
       "path": "src/types/sdk-work-api-response.ts",

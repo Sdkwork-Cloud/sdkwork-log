@@ -12,7 +12,7 @@
   "mode": "apply",
   "hasChanges": true,
   "hasDestructiveChanges": false,
-  "changeFingerprint": "2dc0bf10e4a8a10d3339b68d6676b9dfba110f95945df4f15ad5f5ab494fb43f",
+  "changeFingerprint": "1701d56badcab04b276a594ac16a4f1d98d2e978536a3c0bc195e6a4ace6d272",
   "changeImpact": {
     "schemaVersion": 1,
     "areas": [
@@ -45,6 +45,7 @@
           "src/types/index.ts",
           "src/types/page-info.ts",
           "src/types/problem-detail.ts",
+          "src/types/request-log-duration-summary.ts",
           "src/types/request-log-status-class-count.ts",
           "src/types/request-log-status-summary-response.ts",
           "src/types/request-log-status-summary.ts",
@@ -223,21 +224,21 @@
     "localVersions": []
   },
   "stats": {
-    "totalFiles": 38,
-    "models": 14,
+    "totalFiles": 39,
+    "models": 15,
     "apis": 1,
-    "types": 16
+    "types": 17
   },
   "warnings": [],
   "syncSummary": {
     "dryRun": false,
     "controlPlaneEnabled": true,
-    "writtenFiles": 38,
+    "writtenFiles": 39,
     "skippedScaffoldFiles": 0,
     "skippedUnchangedGeneratedFiles": 0,
     "deletedGeneratedFiles": 0,
     "changeSummaryPath": ".sdkwork/sdkwork-generator-changes.json",
-    "changeFingerprint": "2dc0bf10e4a8a10d3339b68d6676b9dfba110f95945df4f15ad5f5ab494fb43f",
+    "changeFingerprint": "1701d56badcab04b276a594ac16a4f1d98d2e978536a3c0bc195e6a4ace6d272",
     "changes": {
       "createdGeneratedFiles": [
         "bin/publish-core.mjs",
@@ -264,6 +265,7 @@
         "src/types/index.ts",
         "src/types/page-info.ts",
         "src/types/problem-detail.ts",
+        "src/types/request-log-duration-summary.ts",
         "src/types/request-log-status-class-count.ts",
         "src/types/request-log-status-summary-response.ts",
         "src/types/request-log-status-summary.ts",
@@ -319,6 +321,7 @@
             "src/types/index.ts",
             "src/types/page-info.ts",
             "src/types/problem-detail.ts",
+            "src/types/request-log-duration-summary.ts",
             "src/types/request-log-status-class-count.ts",
             "src/types/request-log-status-summary-response.ts",
             "src/types/request-log-status-summary.ts",

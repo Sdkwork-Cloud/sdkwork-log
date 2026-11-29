@@ -83,9 +83,86 @@ impl fmt::Display for HttpStatusClass {
     }
 }
 
+/// Server-side duration aggregate over the rows matching a filter set.
+///
+/// `count` is the number of matching rows that recorded a duration. The
+/// statistics are `None` when no row recorded one: an average, maximum, or
+/// percentile over zero samples does not exist, so it is never synthesized as
+/// `0`. Durations are milliseconds, matching the `duration_ms` column.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RequestLogDurationSummary {
+    /// Rows matching the filter set that recorded a non-null duration.
+    pub count: i64,
+    /// Arithmetic mean, rounded half away from zero (always `>= 0` here).
+    pub avg_duration_ms: Option<i64>,
+    /// Largest recorded duration.
+    pub max_duration_ms: Option<i64>,
+    /// Nearest-rank p95 recorded duration.
+    pub p95_duration_ms: Option<i64>,
+}
+
+impl RequestLogDurationSummary {
+    /// Builds the duration aggregate from raw SQL aggregates: the sample count,
+    /// the duration sum, and the (possibly absent) maximum and nearest-rank p95.
+    ///
+    /// An empty sample set returns [`Default`] so no statistic is invented; a
+    /// non-empty set always reports every statistic. The mean is computed with
+    /// integer arithmetic so SQLite and PostgreSQL cannot disagree about a
+    /// floating-point rounding difference.
+    pub fn from_aggregate(
+        count: i64,
+        sum_duration_ms: i64,
+        max_duration_ms: Option<i64>,
+        p95_duration_ms: Option<i64>,
+    ) -> Self {
+        if count <= 0 {
+            return Self::default();
+        }
+        let avg_duration_ms = Some(rounded_mean(sum_duration_ms, count));
+        Self {
+            count,
+            avg_duration_ms,
+            max_duration_ms,
+            p95_duration_ms,
+        }
+    }
+
+    /// True when the reported statistics agree with the sample count: an empty
+    /// set carries no statistic, and a non-empty set carries all of them with
+    /// `0 <= avg <= max` and `0 <= p95 <= max`.
+    pub fn is_consistent(self) -> bool {
+        if self.count < 0 {
+            return false;
+        }
+        if self.count == 0 {
+            return self.avg_duration_ms.is_none()
+                && self.max_duration_ms.is_none()
+                && self.p95_duration_ms.is_none();
+        }
+        let (Some(average), Some(max), Some(p95)) = (
+            self.avg_duration_ms,
+            self.max_duration_ms,
+            self.p95_duration_ms,
+        ) else {
+            return false;
+        };
+        average >= 0 && p95 >= 0 && average <= max && p95 <= max
+    }
+}
+
+/// Integer mean rounded half away from zero. `count` must be positive.
+fn rounded_mean(sum: i64, count: i64) -> i64 {
+    if sum >= 0 {
+        (sum + count / 2) / count
+    } else {
+        (sum - count / 2) / count
+    }
+}
+
 /// Server-side aggregate of the request-log rows matching a filter set, grouped
-/// by HTTP status class. Every count is produced by a SQL aggregate over the
-/// persisted `log_request` rows — nothing is derived from a page sample.
+/// by HTTP status class, plus the duration metrics over the same filtered set.
+/// Every value is produced by one SQL aggregate over the persisted
+/// `log_request` rows — nothing is derived from a page sample.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RequestLogStatusSummary {
     /// All rows matching the filter set (`total = sum(classes) + unclassified`).
@@ -98,6 +175,9 @@ pub struct RequestLogStatusSummary {
     /// `200..=599` (for example `1xx` responses), so class counts never
     /// silently drop rows from the total.
     pub unclassified: i64,
+    /// Duration metrics over the same filtered rows; `count` is always `<= total`
+    /// because only rows with a recorded duration are sampled.
+    pub duration: RequestLogDurationSummary,
 }
 
 impl RequestLogStatusSummary {
@@ -324,8 +404,15 @@ mod tests {
             client_error: 2,
             server_error: 1,
             unclassified: 1,
+            duration: RequestLogDurationSummary {
+                count: 9,
+                avg_duration_ms: Some(120),
+                max_duration_ms: Some(900),
+                p95_duration_ms: Some(700),
+            },
         };
         assert!(summary.is_consistent());
+        assert!(summary.duration.is_consistent());
         assert_eq!(2, summary.count(HttpStatusClass::ClientError));
         assert_eq!(
             [
@@ -341,6 +428,60 @@ mod tests {
             ..summary
         };
         assert!(!inconsistent.is_consistent());
+    }
+
+    #[test]
+    fn duration_summary_rounds_the_mean_and_never_invents_a_zero() {
+        let summary = RequestLogDurationSummary::from_aggregate(4, 42, Some(20), Some(15));
+        assert_eq!(
+            RequestLogDurationSummary {
+                count: 4,
+                // 42 / 4 = 10.5 rounds away from zero to 11.
+                avg_duration_ms: Some(11),
+                max_duration_ms: Some(20),
+                p95_duration_ms: Some(15),
+            },
+            summary
+        );
+        assert!(summary.is_consistent());
+
+        // An empty sample set carries no statistic; zero is not a duration.
+        let empty = RequestLogDurationSummary::from_aggregate(0, 0, None, None);
+        assert_eq!(RequestLogDurationSummary::default(), empty);
+        assert_eq!(None, empty.avg_duration_ms);
+        assert_eq!(None, empty.max_duration_ms);
+        assert_eq!(None, empty.p95_duration_ms);
+        assert!(empty.is_consistent());
+    }
+
+    #[test]
+    fn duration_summary_consistency_rejects_incomplete_or_impossible_statistics() {
+        let complete = RequestLogDurationSummary {
+            count: 3,
+            avg_duration_ms: Some(10),
+            max_duration_ms: Some(20),
+            p95_duration_ms: Some(20),
+        };
+        assert!(complete.is_consistent());
+
+        // A non-empty sample set must carry every statistic.
+        assert!(!RequestLogDurationSummary {
+            p95_duration_ms: None,
+            ..complete
+        }
+        .is_consistent());
+        // The mean cannot exceed the observed maximum.
+        assert!(!RequestLogDurationSummary {
+            avg_duration_ms: Some(30),
+            ..complete
+        }
+        .is_consistent());
+        // An empty sample set cannot carry a statistic.
+        assert!(!RequestLogDurationSummary {
+            count: 0,
+            ..complete
+        }
+        .is_consistent());
     }
 
     #[test]

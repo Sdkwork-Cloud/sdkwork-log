@@ -1,6 +1,6 @@
 //! DTOs for the log backend-api (`API_SPEC.md` §13: int64-as-string on the wire).
 
-use sdkwork_log_core::{RequestLogRow, RequestLogStatusSummary};
+use sdkwork_log_core::{RequestLogDurationSummary, RequestLogRow, RequestLogStatusSummary};
 use serde::{Deserialize, Serialize};
 
 /// Offset list query for request logs.
@@ -148,13 +148,62 @@ pub struct LogStatusClassCount {
     pub count: i64,
 }
 
+/// Server-side duration metrics for `requestLogs.statusSummary.retrieve`.
+///
+/// `count` is the number of matching rows that recorded a duration.
+/// `avgDurationMs`, `maxDurationMs`, and `p95DurationMs` are present exactly
+/// when `count > 0`: an average, maximum, or percentile over zero samples does
+/// not exist, so it is omitted instead of being published as `0`
+/// (`API_SPEC.md` §13.6: absent and zero stay distinguishable).
+#[derive(Debug, Clone, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LogStatusDurationSummary {
+    /// Number of matching rows with a recorded duration (`int64`-as-string).
+    #[serde(with = "sdkwork_utils_rust::serde_int64")]
+    pub count: i64,
+    /// Mean recorded duration in milliseconds; omitted when `count == 0`.
+    #[serde(
+        with = "sdkwork_utils_rust::serde_int64::option",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub avg_duration_ms: Option<i64>,
+    /// Largest recorded duration in milliseconds; omitted when `count == 0`.
+    #[serde(
+        with = "sdkwork_utils_rust::serde_int64::option",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_duration_ms: Option<i64>,
+    /// Nearest-rank p95 recorded duration in milliseconds; omitted when
+    /// `count == 0`.
+    #[serde(
+        with = "sdkwork_utils_rust::serde_int64::option",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub p95_duration_ms: Option<i64>,
+}
+
+impl LogStatusDurationSummary {
+    pub fn from_summary(summary: RequestLogDurationSummary) -> Self {
+        Self {
+            count: summary.count,
+            avg_duration_ms: summary.avg_duration_ms,
+            max_duration_ms: summary.max_duration_ms,
+            p95_duration_ms: summary.p95_duration_ms,
+        }
+    }
+}
+
 /// Server-side status-class aggregate for `requestLogs.statusSummary.retrieve`.
 ///
 /// Every field is produced by one SQL aggregate over the persisted rows matching
 /// the request filters; no value is derived from a page sample. All four classes
 /// are always present in ascending order, `unclassified` carries the rows whose
-/// status code is absent or outside `200..=599`, and
-/// `total = sum(count) + unclassified`.
+/// status code is absent or outside `200..=599`,
+/// `total = sum(count) + unclassified`, and `duration` aggregates the recorded
+/// durations of the same filtered rows.
 #[derive(Debug, Clone, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LogStatusSummaryItem {
@@ -163,6 +212,7 @@ pub struct LogStatusSummaryItem {
     pub status_classes: Vec<LogStatusClassCount>,
     #[serde(with = "sdkwork_utils_rust::serde_int64")]
     pub unclassified: i64,
+    pub duration: LogStatusDurationSummary,
 }
 
 impl LogStatusSummaryItem {
@@ -178,6 +228,7 @@ impl LogStatusSummaryItem {
                 })
                 .collect(),
             unclassified: summary.unclassified,
+            duration: LogStatusDurationSummary::from_summary(summary.duration),
         }
     }
 }
@@ -246,6 +297,12 @@ mod tests {
             client_error: 2,
             server_error: 1,
             unclassified: 1,
+            duration: RequestLogDurationSummary {
+                count: 9,
+                avg_duration_ms: Some(345),
+                max_duration_ms: Some(1200),
+                p95_duration_ms: Some(980),
+            },
         });
         let json = serde_json::to_value(&item).expect("json");
         assert_eq!("11", json["total"].as_str().unwrap());
@@ -264,6 +321,34 @@ mod tests {
                 .iter()
                 .map(|value| value["count"].as_str().expect("count"))
                 .collect::<Vec<_>>()
+        );
+        let duration = &json["duration"];
+        assert_eq!("9", duration["count"].as_str().expect("duration count"));
+        assert_eq!("345", duration["avgDurationMs"].as_str().expect("average"));
+        assert_eq!("1200", duration["maxDurationMs"].as_str().expect("max"));
+        assert_eq!("980", duration["p95DurationMs"].as_str().expect("p95"));
+    }
+
+    #[test]
+    fn empty_duration_summary_omits_statistics_instead_of_publishing_zero() {
+        let item = LogStatusSummaryItem::from_summary(RequestLogStatusSummary {
+            total: 0,
+            success: 0,
+            redirection: 0,
+            client_error: 0,
+            server_error: 0,
+            unclassified: 0,
+            duration: RequestLogDurationSummary::default(),
+        });
+        let json = serde_json::to_value(&item).expect("json");
+        let duration = json["duration"].as_object().expect("duration object");
+        assert_eq!(
+            vec![("count", "0")],
+            duration
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str().expect("int64 string")))
+                .collect::<Vec<_>>(),
+            "an empty duration aggregate reports its sample count only"
         );
     }
 }

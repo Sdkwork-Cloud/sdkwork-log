@@ -2,6 +2,7 @@ export * from './common';
 export type { FieldError } from './field-error';
 export type { PageInfo } from './page-info';
 export type { ProblemDetail } from './problem-detail';
+export type { RequestLogDurationSummary } from './request-log-duration-summary';
 export type { RequestLogStatusClassCount } from './request-log-status-class-count';
 export type { RequestLogStatusSummary } from './request-log-status-summary';
 export type { RequestLogStatusSummaryResponse } from './request-log-status-summary-response';

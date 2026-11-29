@@ -5,8 +5,9 @@ use crate::purge::ThrottledPurge;
 use crate::now_epoch_secs;
 use async_trait::async_trait;
 use sdkwork_log_core::{
-    new_request_log_id, LogApiSurface, LogRetention, RequestLogListQuery, RequestLogPage,
-    RequestLogRecord, RequestLogRow, RequestLogStatusSummary, RequestLogStore, RequestLogStoreError,
+    new_request_log_id, LogApiSurface, LogRetention, RequestLogDurationSummary,
+    RequestLogListQuery, RequestLogPage, RequestLogRecord, RequestLogRow, RequestLogStatusSummary,
+    RequestLogStore, RequestLogStoreError,
 };
 use std::sync::Arc;
 
@@ -361,22 +362,77 @@ async fn list_postgres(
     })
 }
 
-/// One-row status-class aggregate over `log_request` with the same filters the
-/// list query uses. `COUNT(CASE ...)` is portable across SQLite and PostgreSQL
-/// and returns `0` (never `NULL`) when no row matches a class.
-const STATUS_SUMMARY_COLUMNS: &str = "SELECT COUNT(*) AS total, \
+/// Leading half of the one-row status-class and duration aggregate over
+/// `log_request`.
+///
+/// The `filtered` CTE contains the filter predicate exactly once, so the
+/// status-class counts and the duration statistics describe the same rows. The
+/// trailing [`STATUS_SUMMARY_SELECT`] then computes:
+///
+/// * total and per-class counts with `COUNT(CASE ...)`, portable across SQLite
+///   and PostgreSQL and `0` (never `NULL`) when nothing matches;
+/// * the duration sample count, sum, and maximum, which only consider rows with
+///   a recorded `duration_ms`;
+/// * the nearest-rank p95 from a `ROW_NUMBER()` / `COUNT(*) OVER ()` derived
+///   table — window functions are supported by SQLite (>= 3.25) and
+///   PostgreSQL alike.
+///
+/// Averages are deliberately not computed in SQL: SQLite returns a floating
+/// point mean while PostgreSQL returns `numeric`, so the mean is rounded from
+/// the integer sum and count in [`RequestLogDurationSummary::from_aggregate`].
+const STATUS_SUMMARY_PREFIX: &str = "WITH filtered AS (SELECT status_code, duration_ms \
+     FROM log_request WHERE 1=1";
+
+/// Trailing half of [`STATUS_SUMMARY_PREFIX`]; `CAST(... AS BIGINT)` keeps the
+/// decoded column types identical on SQLite (`INTEGER`) and PostgreSQL
+/// (`int8`), and the casts of nullable columns stay `NULL` for an empty set.
+const STATUS_SUMMARY_SELECT: &str = ") SELECT COUNT(*) AS total, \
      COUNT(CASE WHEN status_code BETWEEN 200 AND 299 THEN 1 END) AS success, \
      COUNT(CASE WHEN status_code BETWEEN 300 AND 399 THEN 1 END) AS redirection, \
      COUNT(CASE WHEN status_code BETWEEN 400 AND 499 THEN 1 END) AS client_error, \
      COUNT(CASE WHEN status_code BETWEEN 500 AND 599 THEN 1 END) AS server_error, \
      COUNT(CASE WHEN status_code IS NULL OR status_code < 200 OR status_code > 599 THEN 1 END) \
-     AS unclassified \
-     FROM log_request WHERE 1=1";
+     AS unclassified, \
+     COUNT(duration_ms) AS duration_count, \
+     CAST(COALESCE(SUM(duration_ms), 0) AS BIGINT) AS duration_sum, \
+     CAST(MAX(duration_ms) AS BIGINT) AS duration_max, \
+     CAST((SELECT MIN(duration_ms) FROM ( \
+         SELECT duration_ms, \
+                ROW_NUMBER() OVER (ORDER BY duration_ms) AS duration_rank, \
+                COUNT(*) OVER () AS sample_count \
+         FROM filtered WHERE duration_ms IS NOT NULL \
+     ) ranked WHERE duration_rank * 100 >= sample_count * 95) AS BIGINT) AS duration_p95 \
+     FROM filtered";
 
-type StatusAggregateRow = (i64, i64, i64, i64, i64, i64);
+/// Decoded aggregate row: status-class counts, then the duration sample count,
+/// duration sum, maximum, and nearest-rank p95 (`NULL` when no row recorded a
+/// duration).
+type StatusAggregateRow = (
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    Option<i64>,
+    Option<i64>,
+);
 
 fn status_summary_from(row: StatusAggregateRow) -> RequestLogStatusSummary {
-    let (total, success, redirection, client_error, server_error, unclassified) = row;
+    let (
+        total,
+        success,
+        redirection,
+        client_error,
+        server_error,
+        unclassified,
+        duration_count,
+        duration_sum,
+        duration_max,
+        duration_p95,
+    ) = row;
     RequestLogStatusSummary {
         total,
         success,
@@ -384,6 +440,12 @@ fn status_summary_from(row: StatusAggregateRow) -> RequestLogStatusSummary {
         client_error,
         server_error,
         unclassified,
+        duration: RequestLogDurationSummary::from_aggregate(
+            duration_count,
+            duration_sum,
+            duration_max,
+            duration_p95,
+        ),
     }
 }
 
@@ -392,8 +454,9 @@ async fn summarize_sqlite(
     pool: &sqlx::SqlitePool,
     query: &RequestLogListQuery,
 ) -> Result<RequestLogStatusSummary, RequestLogStoreError> {
-    let mut aggregate = sqlx::QueryBuilder::<sqlx::Sqlite>::new(STATUS_SUMMARY_COLUMNS);
+    let mut aggregate = sqlx::QueryBuilder::<sqlx::Sqlite>::new(STATUS_SUMMARY_PREFIX);
     push_filters_sqlite(&mut aggregate, query);
+    aggregate.push(STATUS_SUMMARY_SELECT);
     let row: StatusAggregateRow = aggregate
         .build_query_as()
         .fetch_one(pool)
@@ -409,8 +472,9 @@ async fn summarize_postgres(
     pool: &sqlx::PgPool,
     query: &RequestLogListQuery,
 ) -> Result<RequestLogStatusSummary, RequestLogStoreError> {
-    let mut aggregate = sqlx::QueryBuilder::<sqlx::Postgres>::new(STATUS_SUMMARY_COLUMNS);
+    let mut aggregate = sqlx::QueryBuilder::<sqlx::Postgres>::new(STATUS_SUMMARY_PREFIX);
     push_filters_postgres(&mut aggregate, query);
+    aggregate.push(STATUS_SUMMARY_SELECT);
     let row: StatusAggregateRow = aggregate
         .build_query_as()
         .fetch_one(pool)

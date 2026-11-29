@@ -116,6 +116,43 @@
         ],
         "type": "object"
       },
+      "RequestLogDurationSummary": {
+        "additionalProperties": false,
+        "description": "Server-side duration metrics for the active filters. `count` is the number of matching rows that recorded a duration. `avgDurationMs`, `maxDurationMs`, and `p95DurationMs` are present exactly when `count > 0`; an average over zero samples does not exist, so it is omitted instead of being published as 0.",
+        "properties": {
+          "avgDurationMs": {
+            "description": "Arithmetic mean recorded duration in milliseconds; omitted when count is 0.",
+            "format": "int64",
+            "pattern": "^[0-9]+$",
+            "type": "string",
+            "x-sdkwork-int64-string": true
+          },
+          "count": {
+            "format": "int64",
+            "pattern": "^[0-9]+$",
+            "type": "string",
+            "x-sdkwork-int64-string": true
+          },
+          "maxDurationMs": {
+            "description": "Largest recorded duration in milliseconds; omitted when count is 0.",
+            "format": "int64",
+            "pattern": "^[0-9]+$",
+            "type": "string",
+            "x-sdkwork-int64-string": true
+          },
+          "p95DurationMs": {
+            "description": "Nearest-rank p95 recorded duration in milliseconds; omitted when count is 0.",
+            "format": "int64",
+            "pattern": "^[0-9]+$",
+            "type": "string",
+            "x-sdkwork-int64-string": true
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "type": "object"
+      },
       "RequestLogStatusClassCount": {
         "additionalProperties": false,
         "properties": {
@@ -143,8 +180,11 @@
       },
       "RequestLogStatusSummary": {
         "additionalProperties": false,
-        "description": "Server-side request-log aggregate for the active filters. All four status classes are always present in ascending order; `unclassified` counts rows whose status code is absent or outside 200..=599; `total = sum(statusClasses.count) + unclassified`.",
+        "description": "Server-side request-log aggregate for the active filters. All four status classes are always present in ascending order; `unclassified` counts rows whose status code is absent or outside 200..=599; `total = sum(statusClasses.count) + unclassified`; `duration` aggregates the recorded durations of the same filtered rows and never derives from a page sample.",
         "properties": {
+          "duration": {
+            "$ref": "#/components/schemas/RequestLogDurationSummary"
+          },
           "statusClasses": {
             "items": {
               "$ref": "#/components/schemas/RequestLogStatusClassCount"
@@ -167,7 +207,8 @@
         "required": [
           "total",
           "statusClasses",
-          "unclassified"
+          "unclassified",
+          "duration"
         ],
         "type": "object"
       },
@@ -665,7 +706,7 @@
     },
     "/backend/v3/api/log/request_logs/status_summary": {
       "get": {
-        "description": "Server-side HTTP status-class aggregate over the same filters as `requestLogs.list`. The aggregate covers the whole filtered set, not a page sample, and every count is computed from the persisted request-log rows.",
+        "description": "Server-side HTTP status-class and duration aggregate over the same filters as `requestLogs.list`. The aggregate covers the whole filtered set, not a page sample, and every count and duration statistic is computed from the persisted request-log rows.",
         "operationId": "requestLogs.statusSummary.retrieve",
         "parameters": [
           {

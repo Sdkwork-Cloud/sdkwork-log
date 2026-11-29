@@ -129,7 +129,8 @@ fn inject_query_parameters(doc: &mut Value, path: &str, filters: &[(&'static str
 
 /// Types the status-summary resource on the materialized authority
 /// (`SdkWorkApiResponse` → `SdkWorkResourceData.item`) and documents the
-/// aggregate payload with int64-string counts per `API_SPEC.md` §13.6.
+/// aggregate payload with int64-string counts and duration metrics per
+/// `API_SPEC.md` §13.6.
 fn inject_status_summary_operation(doc: &mut Value) {
     let schemas = doc["components"]["schemas"]
         .as_object_mut()
@@ -155,12 +156,50 @@ fn inject_status_summary_operation(doc: &mut Value) {
         }),
     );
     schemas.insert(
-        "RequestLogStatusSummary".to_owned(),
+        "RequestLogDurationSummary".to_owned(),
         json!({
-            "description": "Server-side request-log aggregate for the active filters. All four status classes are always present in ascending order; `unclassified` counts rows whose status code is absent or outside 200..=599; `total = sum(statusClasses.count) + unclassified`.",
+            "description": "Server-side duration metrics for the active filters. `count` is the number of matching rows that recorded a duration. `avgDurationMs`, `maxDurationMs`, and `p95DurationMs` are present exactly when `count > 0`; an average over zero samples does not exist, so it is omitted instead of being published as 0.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["total", "statusClasses", "unclassified"],
+            "required": ["count"],
+            "properties": {
+                "count": {
+                    "type": "string",
+                    "format": "int64",
+                    "pattern": "^[0-9]+$",
+                    "x-sdkwork-int64-string": true
+                },
+                "avgDurationMs": {
+                    "type": "string",
+                    "format": "int64",
+                    "pattern": "^[0-9]+$",
+                    "x-sdkwork-int64-string": true,
+                    "description": "Arithmetic mean recorded duration in milliseconds; omitted when count is 0."
+                },
+                "maxDurationMs": {
+                    "type": "string",
+                    "format": "int64",
+                    "pattern": "^[0-9]+$",
+                    "x-sdkwork-int64-string": true,
+                    "description": "Largest recorded duration in milliseconds; omitted when count is 0."
+                },
+                "p95DurationMs": {
+                    "type": "string",
+                    "format": "int64",
+                    "pattern": "^[0-9]+$",
+                    "x-sdkwork-int64-string": true,
+                    "description": "Nearest-rank p95 recorded duration in milliseconds; omitted when count is 0."
+                }
+            }
+        }),
+    );
+    schemas.insert(
+        "RequestLogStatusSummary".to_owned(),
+        json!({
+            "description": "Server-side request-log aggregate for the active filters. All four status classes are always present in ascending order; `unclassified` counts rows whose status code is absent or outside 200..=599; `total = sum(statusClasses.count) + unclassified`; `duration` aggregates the recorded durations of the same filtered rows and never derives from a page sample.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["total", "statusClasses", "unclassified", "duration"],
             "properties": {
                 "total": {
                     "type": "string",
@@ -177,7 +216,8 @@ fn inject_status_summary_operation(doc: &mut Value) {
                     "format": "int64",
                     "pattern": "^[0-9]+$",
                     "x-sdkwork-int64-string": true
-                }
+                },
+                "duration": { "$ref": "#/components/schemas/RequestLogDurationSummary" }
             }
         }),
     );
@@ -215,7 +255,7 @@ fn inject_status_summary_operation(doc: &mut Value) {
     {
         operation.insert(
             "description".to_owned(),
-            json!("Server-side HTTP status-class aggregate over the same filters as `requestLogs.list`. The aggregate covers the whole filtered set, not a page sample, and every count is computed from the persisted request-log rows."),
+            json!("Server-side HTTP status-class and duration aggregate over the same filters as `requestLogs.list`. The aggregate covers the whole filtered set, not a page sample, and every count and duration statistic is computed from the persisted request-log rows."),
         );
         if let Some(responses) = operation
             .get_mut("responses")
@@ -329,6 +369,29 @@ fn committed_openapi_publishes_status_class_filter_and_status_summary() {
         schema["RequestLogStatusClassCount"]["properties"]["count"]["x-sdkwork-int64-string"],
         "status class counts must stay int64-as-string"
     );
+    assert_eq!(
+        "#/components/schemas/RequestLogDurationSummary",
+        schema["RequestLogStatusSummary"]["properties"]["duration"]["$ref"]
+            .as_str()
+            .expect("typed duration summary")
+    );
+    assert_eq!(
+        json!(["count"]),
+        schema["RequestLogDurationSummary"]["required"],
+        "duration statistics are optional so an empty sample set never publishes a zero"
+    );
+    for field in [
+        "count",
+        "avgDurationMs",
+        "maxDurationMs",
+        "p95DurationMs",
+    ] {
+        assert_eq!(
+            true,
+            schema["RequestLogDurationSummary"]["properties"][field]["x-sdkwork-int64-string"],
+            "duration field {field} must stay int64-as-string"
+        );
+    }
 }
 
 #[test]

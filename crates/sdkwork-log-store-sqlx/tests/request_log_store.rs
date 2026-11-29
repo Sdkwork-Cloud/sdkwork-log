@@ -197,6 +197,12 @@ async fn status_summary_aggregates_the_whole_filtered_set() {
     assert_eq!(1, summary.server_error);
     assert_eq!(2, summary.unclassified);
     assert!(summary.is_consistent());
+    // Every seeded row records the same 12 ms duration.
+    assert_eq!(7, summary.duration.count);
+    assert_eq!(Some(12), summary.duration.avg_duration_ms);
+    assert_eq!(Some(12), summary.duration.max_duration_ms);
+    assert_eq!(Some(12), summary.duration.p95_duration_ms);
+    assert!(summary.duration.is_consistent());
 
     // Pagination fields never narrow the aggregate.
     let paginated = store
@@ -212,7 +218,9 @@ async fn status_summary_aggregates_the_whole_filtered_set() {
         .expect("summary");
     assert_eq!(1, scoped.total);
     assert_eq!(1, scoped.server_error);
+    assert_eq!(1, scoped.duration.count);
     assert!(scoped.is_consistent());
+    assert!(scoped.duration.is_consistent());
 
     let by_request = store
         .status_summary(RequestLogListQuery::default().with_request_id("trace-404"))
@@ -220,7 +228,80 @@ async fn status_summary_aggregates_the_whole_filtered_set() {
         .expect("summary");
     assert_eq!(1, by_request.total);
     assert_eq!(1, by_request.client_error);
+    assert_eq!(1, by_request.duration.count);
     assert!(by_request.is_consistent());
+}
+
+#[tokio::test]
+async fn status_summary_duration_metrics_cover_the_whole_filtered_set() {
+    let store = SqlxRequestLogStore::new_sqlite(test_pool().await);
+    // 20 rows with durations 1..=20 and one row without any recorded duration.
+    for duration in 1..=20 {
+        let mut row = record(&format!("trace-{duration}"), &format!("req-{duration}"), 200);
+        row.duration_ms = Some(duration);
+        store.save(row).await.expect("save");
+    }
+    let mut untimed = record("trace-untimed", "req-untimed", 200);
+    untimed.duration_ms = None;
+    store.save(untimed).await.expect("save untimed");
+
+    let summary = store
+        .status_summary(RequestLogListQuery::default())
+        .await
+        .expect("summary");
+    assert_eq!(21, summary.total, "the untimed row still counts in the total");
+    // Only the 20 rows that recorded a duration are sampled.
+    assert_eq!(20, summary.duration.count);
+    // sum(1..=20) = 210; 210 / 20 = 10.5 rounds to 11.
+    assert_eq!(Some(11), summary.duration.avg_duration_ms);
+    assert_eq!(Some(20), summary.duration.max_duration_ms);
+    // Nearest-rank p95 of 20 samples is the 19th value.
+    assert_eq!(Some(19), summary.duration.p95_duration_ms);
+    assert!(summary.duration.is_consistent());
+}
+
+#[tokio::test]
+async fn status_summary_duration_metrics_are_absent_when_no_duration_was_recorded() {
+    let store = SqlxRequestLogStore::new_sqlite(test_pool().await);
+    let mut untimed = record("trace-untimed", "req-untimed", 200);
+    untimed.duration_ms = None;
+    store.save(untimed).await.expect("save untimed");
+
+    let summary = store
+        .status_summary(RequestLogListQuery::default())
+        .await
+        .expect("summary");
+    assert_eq!(1, summary.total);
+    assert_eq!(
+        sdkwork_log_core::RequestLogDurationSummary::default(),
+        summary.duration,
+        "no recorded duration means no average and no fabricated zero"
+    );
+    assert!(summary.duration.is_consistent());
+}
+
+#[tokio::test]
+async fn status_summary_duration_metrics_respect_the_duration_filters() {
+    let store = SqlxRequestLogStore::new_sqlite(test_pool().await);
+    for (trace, duration) in [("trace-fast", 40), ("trace-mid", 500), ("trace-slow", 900)] {
+        let mut row = record(trace, trace, 200);
+        row.duration_ms = Some(duration);
+        store.save(row).await.expect("save");
+    }
+
+    let bounded = store
+        .status_summary(
+            RequestLogListQuery::default()
+                .with_duration_min(100)
+                .with_duration_max(1000),
+        )
+        .await
+        .expect("summary");
+    assert_eq!(2, bounded.total);
+    assert_eq!(2, bounded.duration.count);
+    assert_eq!(Some(700), bounded.duration.avg_duration_ms);
+    assert_eq!(Some(900), bounded.duration.max_duration_ms);
+    assert!(bounded.duration.is_consistent());
 }
 
 #[tokio::test]
