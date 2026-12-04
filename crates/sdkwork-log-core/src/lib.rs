@@ -18,8 +18,8 @@ pub mod store;
 
 pub use ip::{first_forwarded_ip, hash_client_ip, mask_client_ip, parse_client_ip};
 pub use query::{
-    HttpStatusClass, RequestLogDurationSummary, RequestLogListQuery, RequestLogPage,
-    RequestLogStatusSummary, DEFAULT_LIST_PAGE_SIZE, MAX_LIST_PAGE_SIZE,
+    HttpStatusClass, RequestLogCursor, RequestLogDurationSummary, RequestLogListQuery,
+    RequestLogPage, RequestLogStatusSummary, DEFAULT_LIST_PAGE_SIZE, MAX_LIST_PAGE_SIZE,
 };
 pub use record::{LogApiSurface, RequestLogRecord, RequestLogRow};
 pub use redact::{

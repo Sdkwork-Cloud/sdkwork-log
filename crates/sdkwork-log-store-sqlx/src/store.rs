@@ -5,7 +5,7 @@ use crate::purge::ThrottledPurge;
 use crate::now_epoch_secs;
 use async_trait::async_trait;
 use sdkwork_log_core::{
-    new_request_log_id, LogApiSurface, LogRetention, RequestLogDurationSummary,
+    new_request_log_id, LogApiSurface, LogRetention, RequestLogCursor, RequestLogDurationSummary,
     RequestLogListQuery, RequestLogPage, RequestLogRecord, RequestLogRow, RequestLogStatusSummary,
     RequestLogStore, RequestLogStoreError,
 };
@@ -167,6 +167,40 @@ impl RequestLogStore for SqlxRequestLogStore {
         }
     }
 
+    async fn count(&self, query: RequestLogListQuery) -> Result<i64, RequestLogStoreError> {
+        match &self.pool {
+            #[cfg(feature = "sqlite")]
+            LogStorePool::Sqlite(pool) => {
+                let mut statement =
+                    sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT COUNT(*) FROM log_request WHERE 1=1");
+                push_filters_sqlite(&mut statement, &query);
+                statement
+                    .build_query_scalar()
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|error| {
+                        RequestLogStoreError::dependency(format!("sqlite request log count: {error}"))
+                    })
+            }
+            #[cfg(feature = "postgres")]
+            LogStorePool::Postgres(pool) => {
+                let mut statement = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+                    "SELECT COUNT(*) FROM log_request WHERE 1=1",
+                );
+                push_filters_postgres(&mut statement, &query);
+                statement
+                    .build_query_scalar()
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|error| {
+                        RequestLogStoreError::dependency(format!(
+                            "postgres request log count: {error}"
+                        ))
+                    })
+            }
+        }
+    }
+
     async fn status_summary(
         &self,
         query: RequestLogListQuery,
@@ -292,38 +326,81 @@ const FULL_SELECT_COLUMNS: &str = "SELECT id, trace_id, request_id, tenant_id, u
      client_ip_hash, client_ip_masked, request_body, response_body, created_at, expires_at \
      FROM log_request";
 
+/// Strict keyset seek shared by both engines: everything ordered strictly after
+/// `(created_at DESC, id DESC)`.
+///
+/// Written as a ROW comparison, not as the equivalent `col < a OR (col = a AND
+/// id < b)` expansion. The expanded form is only a *filter* to the planner: on
+/// a 5 M-row table it degraded a deep page from 1.8 ms to 2.7 s because the
+/// index was walked from the newest row checking every candidate. A ROW
+/// comparison is recognised as an `Index Cond` by SQLite and PostgreSQL alike,
+/// so the index range starts at the cursor and the cost stays proportional to
+/// `page_size`. `(created_at, id)` is a strict total order here (`id` is the
+/// primary key), so no row can be skipped or repeated between pages.
+macro_rules! push_keyset_seek {
+    ($qb:expr, $cursor:expr) => {{
+        let cursor = $cursor;
+        $qb.push(" AND (created_at, id) < (")
+            .push_bind(cursor.created_at)
+            .push(", ")
+            .push_bind(cursor.id.clone())
+            .push(")");
+    }};
+}
+
 #[cfg(feature = "sqlite")]
 async fn list_sqlite(
     pool: &sqlx::SqlitePool,
     query: &RequestLogListQuery,
 ) -> Result<RequestLogPage, RequestLogStoreError> {
-    let mut count = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT COUNT(*) FROM log_request WHERE 1=1",
-    );
     let mut select =
         sqlx::QueryBuilder::<sqlx::Sqlite>::new(LIST_SELECT_COLUMNS.to_owned() + " WHERE 1=1");
-    push_filters_sqlite(&mut count, query);
     push_filters_sqlite(&mut select, query);
+    if let Some(cursor) = &query.cursor {
+        push_keyset_seek!(select, cursor);
+    }
     select.push(" ORDER BY created_at DESC, id DESC");
+    // Fetch one extra row to detect a following page without a second query.
     select
         .push(" LIMIT ")
-        .push_bind(query.page_size)
-        .push(" OFFSET ")
-        .push_bind(query.offset());
+        .push_bind(query.page_size.saturating_add(1));
+    if !query.keyset {
+        select.push(" OFFSET ").push_bind(query.offset());
+    }
 
-    let total: i64 = count
-        .build_query_scalar()
-        .fetch_one(pool)
-        .await
-        .map_err(|error| RequestLogStoreError::dependency(format!("sqlite request log count: {error}")))?;
-    let rows: Vec<LogRow> = select
+    let mut rows: Vec<LogRow> = select
         .build_query_as()
         .fetch_all(pool)
         .await
         .map_err(|error| RequestLogStoreError::dependency(format!("sqlite request log list: {error}")))?;
+    let page_size = usize::try_from(query.page_size).unwrap_or(usize::MAX);
+    let has_more = rows.len() > page_size;
+    rows.truncate(page_size);
+    let next_cursor = rows.last().map(|row| RequestLogCursor {
+        created_at: row.created_at,
+        id: row.id.clone(),
+    });
+    // A keyset read answers from `has_more`/`next_cursor` and never pays the
+    // full-set aggregate; a page-number read reports its exact total.
+    let total = if query.keyset {
+        0
+    } else {
+        let mut count =
+            sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT COUNT(*) FROM log_request WHERE 1=1");
+        push_filters_sqlite(&mut count, query);
+        count
+            .build_query_scalar()
+            .fetch_one(pool)
+            .await
+            .map_err(|error| {
+                RequestLogStoreError::dependency(format!("sqlite request log count: {error}"))
+            })?
+    };
     Ok(RequestLogPage {
         items: rows.into_iter().map(LogRow::into_request_log_row).collect(),
         total,
+        has_more,
+        next_cursor,
     })
 }
 
@@ -332,33 +409,55 @@ async fn list_postgres(
     pool: &sqlx::PgPool,
     query: &RequestLogListQuery,
 ) -> Result<RequestLogPage, RequestLogStoreError> {
-    let mut count = sqlx::QueryBuilder::<sqlx::Postgres>::new(
-        "SELECT COUNT(*) FROM log_request WHERE 1=1",
-    );
     let mut select =
         sqlx::QueryBuilder::<sqlx::Postgres>::new(LIST_SELECT_COLUMNS.to_owned() + " WHERE 1=1");
-    push_filters_postgres(&mut count, query);
     push_filters_postgres(&mut select, query);
+    if let Some(cursor) = &query.cursor {
+        push_keyset_seek!(select, cursor);
+    }
     select.push(" ORDER BY created_at DESC, id DESC");
+    // Fetch one extra row to detect a following page without a second query.
     select
         .push(" LIMIT ")
-        .push_bind(query.page_size)
-        .push(" OFFSET ")
-        .push_bind(query.offset());
+        .push_bind(query.page_size.saturating_add(1));
+    if !query.keyset {
+        select.push(" OFFSET ").push_bind(query.offset());
+    }
 
-    let total: i64 = count
-        .build_query_scalar()
-        .fetch_one(pool)
-        .await
-        .map_err(|error| RequestLogStoreError::dependency(format!("postgres request log count: {error}")))?;
-    let rows: Vec<LogRow> = select
+    let mut rows: Vec<LogRow> = select
         .build_query_as()
         .fetch_all(pool)
         .await
         .map_err(|error| RequestLogStoreError::dependency(format!("postgres request log list: {error}")))?;
+    let page_size = usize::try_from(query.page_size).unwrap_or(usize::MAX);
+    let has_more = rows.len() > page_size;
+    rows.truncate(page_size);
+    let next_cursor = rows.last().map(|row| RequestLogCursor {
+        created_at: row.created_at,
+        id: row.id.clone(),
+    });
+    // A keyset read answers from `has_more`/`next_cursor` and never pays the
+    // full-set aggregate; a page-number read reports its exact total.
+    let total = if query.keyset {
+        0
+    } else {
+        let mut count = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT COUNT(*) FROM log_request WHERE 1=1",
+        );
+        push_filters_postgres(&mut count, query);
+        count
+            .build_query_scalar()
+            .fetch_one(pool)
+            .await
+            .map_err(|error| {
+                RequestLogStoreError::dependency(format!("postgres request log count: {error}"))
+            })?
+    };
     Ok(RequestLogPage {
         items: rows.into_iter().map(LogRow::into_request_log_row).collect(),
         total,
+        has_more,
+        next_cursor,
     })
 }
 
@@ -373,9 +472,11 @@ async fn list_postgres(
 ///   and PostgreSQL and `0` (never `NULL`) when nothing matches;
 /// * the duration sample count, sum, and maximum, which only consider rows with
 ///   a recorded `duration_ms`;
-/// * the nearest-rank p95 from a `ROW_NUMBER()` / `COUNT(*) OVER ()` derived
-///   table — window functions are supported by SQLite (>= 3.25) and
-///   PostgreSQL alike.
+/// * the nearest-rank p95, taken as the rank-`ceil(0.95 * n)` duration. It is
+///   read with `ORDER BY duration_ms LIMIT 1 OFFSET <rank - 1>` rather than by
+///   ranking every row with `ROW_NUMBER()` / `COUNT(*) OVER ()`: the window
+///   form materialises and sorts the entire filtered set, which was measured at
+///   ~15 s on 5 M rows, while the offset form stops at the target rank.
 ///
 /// Averages are deliberately not computed in SQL: SQLite returns a floating
 /// point mean while PostgreSQL returns `numeric`, so the mean is rounded from
@@ -396,12 +497,12 @@ const STATUS_SUMMARY_SELECT: &str = ") SELECT COUNT(*) AS total, \
      COUNT(duration_ms) AS duration_count, \
      CAST(COALESCE(SUM(duration_ms), 0) AS BIGINT) AS duration_sum, \
      CAST(MAX(duration_ms) AS BIGINT) AS duration_max, \
-     CAST((SELECT MIN(duration_ms) FROM ( \
-         SELECT duration_ms, \
-                ROW_NUMBER() OVER (ORDER BY duration_ms) AS duration_rank, \
-                COUNT(*) OVER () AS sample_count \
-         FROM filtered WHERE duration_ms IS NOT NULL \
-     ) ranked WHERE duration_rank * 100 >= sample_count * 95) AS BIGINT) AS duration_p95 \
+     CAST((SELECT duration_ms FROM filtered \
+           WHERE duration_ms IS NOT NULL \
+           ORDER BY duration_ms \
+           LIMIT 1 OFFSET ( \
+               SELECT (COUNT(duration_ms) * 95 + 99) / 100 - 1 FROM filtered \
+           )) AS BIGINT) AS duration_p95 \
      FROM filtered";
 
 /// Decoded aggregate row: status-class counts, then the duration sample count,

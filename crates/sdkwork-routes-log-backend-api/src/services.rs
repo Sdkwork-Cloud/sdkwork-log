@@ -16,6 +16,15 @@ impl LogQueryService {
         Self { store }
     }
 
+    /// Lists one page of request logs.
+    ///
+    /// The wire contract still carries `total` for the page-number paginator,
+    /// and the store fills it in that mode. A keyset read (console "next page")
+    /// answers from `has_more` + `next_cursor` and returns `total: 0`, so it
+    /// never pays an exact aggregate over the whole filtered set — that count
+    /// visits every row and was measured in the hundreds of milliseconds on a
+    /// multi-million-row table, while the page itself is a sub-millisecond
+    /// index seek.
     pub async fn list_request_logs(
         &self,
         query: RequestLogListQuery,

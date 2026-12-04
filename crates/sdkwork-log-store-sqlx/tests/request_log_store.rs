@@ -607,3 +607,98 @@ async fn save_allows_missing_bodies() {
     assert_eq!(None, fetched.record.request_body);
     assert_eq!(None, fetched.record.response_body);
 }
+
+/// Keyset paging must reproduce page-number paging exactly: same rows, same
+/// order, no gap and no repeat, and it must not pay for an exact total.
+#[tokio::test]
+async fn keyset_paging_matches_offset_paging_without_a_total_count() {
+    let store = SqlxRequestLogStore::new_sqlite(test_pool().await);
+    for index in 0..7 {
+        store
+            .save(record(&format!("trace-{index}"), &format!("req-{index}"), 200))
+            .await
+            .expect("save");
+    }
+
+    // Page-number mode: 7 rows in pages of 3.
+    let mut offset_ids = Vec::new();
+    for page in 1..=3 {
+        let listed = store
+            .list(RequestLogListQuery::new(page, 3))
+            .await
+            .expect("offset page");
+        assert_eq!(7, listed.total, "page-number mode reports the exact total");
+        offset_ids.extend(listed.items.into_iter().map(|row| row.record.request_id));
+    }
+
+    // Keyset mode: walk the same rows three at a time using `next_cursor`.
+    let mut keyset_ids = Vec::new();
+    let mut cursor = None;
+    loop {
+        let base = RequestLogListQuery::new(1, 3).into_keyset();
+        let listed = store
+            .list(match cursor.clone() {
+                Some(next) => base.with_cursor(next),
+                None => base,
+            })
+            .await
+            .expect("keyset page");
+        assert_eq!(0, listed.total, "a keyset read must not pay for a total");
+        let reached_end = !listed.has_more;
+        keyset_ids.extend(listed.items.into_iter().map(|row| row.record.request_id));
+        match listed.next_cursor {
+            Some(next) if !reached_end => cursor = Some(next),
+            _ => break,
+        }
+    }
+
+    assert_eq!(offset_ids, keyset_ids, "keyset must reproduce the offset order");
+    assert_eq!(
+        7,
+        keyset_ids.len(),
+        "keyset paging must not drop or repeat rows"
+    );
+    let unique: std::collections::HashSet<_> = keyset_ids.iter().collect();
+    assert_eq!(7, unique.len(), "keyset pages must not repeat a row");
+}
+
+/// The cursor must be forwarded to SQL as a strict `(created_at, id)`
+/// comparison so the seek stays on the index instead of degrading to a filter.
+#[tokio::test]
+async fn keyset_cursor_filters_strictly_by_the_seek_tuple() {
+    let store = SqlxRequestLogStore::new_sqlite(test_pool().await);
+    for index in 0..4 {
+        store
+            .save(record(&format!("trace-{index}"), &format!("req-{index}"), 200))
+            .await
+            .expect("save");
+    }
+
+    let first = store
+        .list(RequestLogListQuery::new(1, 2))
+        .await
+        .expect("first page");
+    let resume = first
+        .next_cursor
+        .clone()
+        .expect("a first page of 2 of 4 rows has a cursor");
+
+    let second = store
+        .list(RequestLogListQuery::new(1, 2).into_keyset().with_cursor(resume))
+        .await
+        .expect("second page");
+
+    let first_ids: Vec<_> = first
+        .items
+        .iter()
+        .map(|row| row.record.request_id.clone())
+        .collect();
+    for row in &second.items {
+        assert!(
+            !first_ids.contains(&row.record.request_id),
+            "the cursor page must not repeat a row from the previous page"
+        );
+    }
+    assert_eq!(2, second.items.len());
+    assert!(!second.has_more, "4 rows in pages of 2 ends on the second page");
+}

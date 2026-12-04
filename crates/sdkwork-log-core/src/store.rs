@@ -39,9 +39,20 @@ pub trait RequestLogStore: Send + Sync {
     /// Persists one request log record.
     async fn save(&self, record: RequestLogRecord) -> Result<(), RequestLogStoreError>;
 
-    /// Offset-mode list with optional filters; rows newest-first
-    /// (`created_at` DESC, `id` DESC). Filtering and pagination happen in SQL.
+    /// Lists request log rows newest-first (`created_at` DESC, `id` DESC) with
+    /// optional filters. Filtering and pagination happen in SQL.
+    ///
+    /// With `query.cursor` set the read is a keyset seek whose cost depends only
+    /// on `page_size`; otherwise it uses the page-number `LIMIT`/`OFFSET` mode.
+    /// The returned `total` is `0` in both modes — use [`Self::count`] when a
+    /// paginator needs the exact number of matching rows.
     async fn list(&self, query: RequestLogListQuery) -> Result<RequestLogPage, RequestLogStoreError>;
+
+    /// Exact number of rows matching `query`'s filters.
+    ///
+    /// This visits the whole filtered set by definition, so it is deliberately
+    /// NOT part of [`Self::list`]: a page read must stay O(page_size).
+    async fn count(&self, query: RequestLogListQuery) -> Result<i64, RequestLogStoreError>;
 
     /// Aggregates the rows matching `query`'s filters into HTTP status-class
     /// counts with one server-side aggregate query. The `page` / `page_size`

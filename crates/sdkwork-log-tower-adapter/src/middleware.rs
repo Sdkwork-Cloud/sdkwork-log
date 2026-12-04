@@ -387,7 +387,16 @@ mod tests {
             Ok(RequestLogPage {
                 items: Vec::new(),
                 total: 0,
+                has_more: false,
+                next_cursor: None,
             })
+        }
+
+        async fn count(
+            &self,
+            _query: RequestLogListQuery,
+        ) -> Result<i64, RequestLogStoreError> {
+            Ok(0)
         }
 
         async fn get_by_id(

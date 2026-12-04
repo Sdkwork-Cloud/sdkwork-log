@@ -243,6 +243,31 @@ pub struct RequestLogListQuery {
     pub page: i64,
     /// Rows per page, clamped to `1..=MAX_LIST_PAGE_SIZE`.
     pub page_size: i64,
+    /// Opaque keyset continuation from the previous page's `next_cursor`.
+    ///
+    /// When present, the store pages by `(created_at, id)` seek instead of
+    /// `OFFSET`, so page cost stays constant no matter how deep the reader has
+    /// walked into the table. `page`/`offset()` remain authoritative only for
+    /// the page-number mode the HTTP contract still exposes.
+    pub cursor: Option<RequestLogCursor>,
+    /// Whether this read is a keyset walk.
+    ///
+    /// The first keyset page has no [`Self::cursor`] yet, so cursor presence
+    /// alone cannot distinguish the two modes. A keyset reader answers from
+    /// `has_more` + `next_cursor` and must not pay an exact total, while a
+    /// page-number reader needs the total for its paginator.
+    pub keyset: bool,
+}
+
+/// Keyset continuation tuple for the request log list: the
+/// `(created_at, id)` seek position of the last row of the previous page.
+///
+/// `id` is the table's text primary key, and `created_at` is epoch
+/// milliseconds, so the pair is unique and totally ordered — a strict key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RequestLogCursor {
+    pub created_at: i64,
+    pub id: String,
 }
 
 impl Default for RequestLogListQuery {
@@ -270,7 +295,22 @@ impl RequestLogListQuery {
             created_to: None,
             page: page.max(1),
             page_size: page_size.clamp(1, MAX_LIST_PAGE_SIZE),
+            cursor: None,
+            keyset: false,
         }
+    }
+
+    /// Switches this query to keyset paging, starting at the first page.
+    pub fn into_keyset(mut self) -> Self {
+        self.keyset = true;
+        self
+    }
+
+    /// Continues a keyset walk at `cursor`.
+    pub fn with_cursor(mut self, cursor: RequestLogCursor) -> Self {
+        self.keyset = true;
+        self.cursor = Some(cursor);
+        self
     }
 
     pub fn with_trace_id(mut self, trace_id: impl Into<String>) -> Self {
@@ -344,11 +384,20 @@ impl RequestLogListQuery {
     }
 }
 
-/// Offset-mode page result with authoritative total count.
+/// One page of request logs.
+///
+/// `total` is `0` when the page was produced by a keyset read, because an exact
+/// total requires a full aggregate over `log_request` and the console's
+/// "next page" path must not pay for it. Callers that render a page-number
+/// paginator ask the store for the count explicitly.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RequestLogPage {
     pub items: Vec<RequestLogRow>,
     pub total: i64,
+    /// Whether at least one more row follows this page under the same filters.
+    pub has_more: bool,
+    /// Keyset position of the last returned row, for the next page request.
+    pub next_cursor: Option<RequestLogCursor>,
 }
 
 #[cfg(test)]

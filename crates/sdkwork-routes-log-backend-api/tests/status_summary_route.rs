@@ -41,6 +41,13 @@ impl RequestLogStore for SummaryStore {
         panic!("status summary must not call list");
     }
 
+    async fn count(
+        &self,
+        _query: RequestLogListQuery,
+    ) -> Result<i64, RequestLogStoreError> {
+        panic!("status summary must not call count");
+    }
+
     async fn get_by_id(
         &self,
         id: &str,
